@@ -2,7 +2,7 @@
 
 <p align="center">
   A minimal macOS menu-bar app that shows your <b>5-hour</b>, <b>weekly</b>, and <b>monthly</b> usage
-  limits for <b>Claude Code</b>, <b>Codex</b>, and <b>OpenCode Go</b>, nothing else.<br>
+  limits for <b>Claude Code</b>, <b>Codex</b>, <b>OpenCode Go</b>, and <b>Antigravity</b>.<br>
   Native components, official logos, system colors only.
 </p>
 
@@ -41,11 +41,15 @@
 | Claude Code | login Keychain item `Claude Code-credentials` (falls back to `~/.claude/.credentials.json`) | `GET api.anthropic.com/api/oauth/usage`  |
 | Codex       | `~/.codex/auth.json`                                                                        | `GET chatgpt.com/backend-api/wham/usage` |
 | OpenCode Go | `~/.local/share/opencode/auth.json` (or `OPENCODE_API_KEY`)                                 | `GET opencode.ai/zen/go/v1/usage`        |
+| Antigravity | Signed-in Google Antigravity CLI at `~/.local/bin/agy` | `agy usage --json` |
 
 Claude tokens are **not** refreshed by Runway (the CLI rotates them); if the
 session is expired it asks you to run `claude`. Codex tokens are refreshed and
 written back to `auth.json`, matching what the CLI does. OpenCode Go uses a
 long-lived API key, so there is nothing to refresh.
+
+Antigravity shows the Gemini and shared Claude/GPT quotas in one card. The AGY
+menu-bar token summarizes Gemini usage.
 
 OpenCode Go's limits are dollar caps — $12 per 5 hours, $30 weekly, $60 monthly —
 so its card shows a third **Monthly** bar. Claude and Codex have no monthly cap

@@ -22,7 +22,7 @@ enum Logo {
             nsImage.isTemplate = true
             image = Image(nsImage: nsImage)
         } else {
-            image = Image(systemName: "app.dashed")
+            image = Image(systemName: name == "antigravity" ? "sparkles" : "app.dashed")
         }
         loaded[name] = image
         return image

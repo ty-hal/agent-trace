@@ -20,8 +20,11 @@ struct ProviderCardView: View {
 
             case let .loaded(usage):
                 VStack(spacing: 10) {
-                    UsageBarView(title: "5-hour", window: usage.fiveHour, showResetCountdown: showResetCountdown)
-                    UsageBarView(title: "Weekly", window: usage.weekly, showResetCountdown: showResetCountdown, resetStyle: .weekday)
+                    UsageBarView(title: usage.windowLabelPrefix + "5-hour", window: usage.fiveHour, showResetCountdown: showResetCountdown)
+                    UsageBarView(title: usage.windowLabelPrefix + "Weekly", window: usage.weekly, showResetCountdown: showResetCountdown, resetStyle: .weekday)
+                    ForEach(Array(usage.modelFiveHour.enumerated()), id: \.offset) { _, scoped in
+                        UsageBarView(title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown)
+                    }
                     ForEach(Array(usage.modelWeekly.enumerated()), id: \.offset) { _, scoped in
                         UsageBarView(title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown, resetStyle: .weekday)
                     }

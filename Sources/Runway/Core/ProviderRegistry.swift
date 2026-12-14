@@ -5,5 +5,6 @@ enum ProviderRegistry {
         ClaudeProvider(),
         CodexProvider(),
         OpenCodeProvider(),
+        AntigravityProvider(),
     ]
 }

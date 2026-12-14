@@ -20,6 +20,8 @@ struct ProviderUsage: Equatable, Sendable {
     /// Only blocks that model, so it is not part of `isBlocked`.
     var modelWeekly: [ScopedUsageWindow] = []
     var planLabel: String?
+    var windowLabelPrefix = ""
+    var modelFiveHour: [ScopedUsageWindow] = []
 
     var fiveHourReached: Bool { (fiveHour?.usedPercent ?? 0) >= 100 }
 
