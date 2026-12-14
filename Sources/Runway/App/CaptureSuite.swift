@@ -73,14 +73,14 @@ enum CaptureSuite {
 
         // 3. Settings
         let settingsView = SettingsView()
-            .background(Color(nsColor: .windowBackgroundColor))
+            .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
             .environment(\.colorScheme, .dark)
-        try renderPNG(settingsView, width: 360, to: dir.appendingPathComponent("settings.png"))
+        try renderPNG(settingsView, width: 360, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent("settings.png"))
 
         print("Captured popover.png, menubar.png, settings.png to \(dir.path)")
     }
 
-    private static func renderPNG<V: View>(_ view: V, width: CGFloat?, to url: URL) throws {
+    private static func renderPNG<V: View>(_ view: V, width: CGFloat?, fill: NSColor? = nil, to url: URL) throws {
         let hosting = NSHostingView(rootView: view)
         hosting.appearance = NSAppearance(named: .darkAqua)
         let fitting = hosting.fittingSize
@@ -107,6 +107,10 @@ enum CaptureSuite {
 
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        if let fill {
+            fill.setFill()
+            NSRect(origin: .zero, size: size).fill()
+        }
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
         NSGraphicsContext.restoreGraphicsState()
 

@@ -7,19 +7,13 @@ final class MenuBarLabelTests: XCTestCase {
             fiveHour: UsageWindow(usedPercent: 23, resetsAt: nil),
             weekly: UsageWindow(usedPercent: 72, resetsAt: nil))
 
-        XCTAssertEqual(
-            MenuBarLabel.tokenText(shortCode: "CX", usage: usage),
-            "CX23")
+        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "23%")
     }
 
     func testFallsBackToWeeklyWindowWhenFiveHourIsUnavailable() {
-        let usage = ProviderUsage(
-            fiveHour: nil,
-            weekly: UsageWindow(usedPercent: 19, resetsAt: nil))
+        let usage = ProviderUsage(fiveHour: nil, weekly: UsageWindow(usedPercent: 19, resetsAt: nil))
 
-        XCTAssertEqual(
-            MenuBarLabel.tokenText(shortCode: "CX", usage: usage),
-            "CX19")
+        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "19%")
     }
 
     func testFallsBackToMonthlyWindowWhenShorterWindowsAreUnavailable() {
@@ -28,36 +22,27 @@ final class MenuBarLabelTests: XCTestCase {
             weekly: nil,
             monthly: UsageWindow(usedPercent: 44, resetsAt: nil))
 
-        XCTAssertEqual(
-            MenuBarLabel.tokenText(shortCode: "OC", usage: usage),
-            "OC44")
+        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "44%")
     }
 
     func testShowsDashWhenNoWindowIsAvailable() {
-        let usage = ProviderUsage(fiveHour: nil, weekly: nil)
-
-        XCTAssertEqual(
-            MenuBarLabel.tokenText(shortCode: "CX", usage: usage),
-            "CX–")
+        XCTAssertEqual(MenuBarLabel.percentText(usage: ProviderUsage(fiveHour: nil, weekly: nil)), "–")
+        XCTAssertEqual(MenuBarLabel.percentText(usage: nil), "–")
     }
 
     func testHidesPercentageWhenFallbackWeeklyWindowIsExhausted() {
-        let usage = ProviderUsage(
-            fiveHour: nil,
-            weekly: UsageWindow(usedPercent: 100, resetsAt: nil))
+        let usage = ProviderUsage(fiveHour: nil, weekly: UsageWindow(usedPercent: 100, resetsAt: nil))
 
-        XCTAssertEqual(
-            MenuBarLabel.tokenText(shortCode: "CX", usage: usage),
-            "CX")
+        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "")
     }
 
     @MainActor func testUnchangedTokensReuseTheRenderedImage() {
-        let tokens = [MenuBarLabel.Token(text: "CL38", locked: false)]
+        let tokens = [MenuBarLabel.Token(logoResource: "codex", text: "38%", locked: false)]
         let first = MenuBarLabel.image(tokens: tokens)
 
         XCTAssertTrue(MenuBarLabel.image(tokens: tokens) === first)
 
-        let changed = MenuBarLabel.image(tokens: [MenuBarLabel.Token(text: "CL", locked: true)])
+        let changed = MenuBarLabel.image(tokens: [MenuBarLabel.Token(logoResource: "codex", text: "", locked: true)])
         XCTAssertFalse(changed === first)
         XCTAssertNotEqual(changed.size, first.size)
     }

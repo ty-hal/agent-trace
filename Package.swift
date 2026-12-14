@@ -9,6 +9,7 @@ let package = Package(
             name: "Runway",
             path: "Sources/Runway",
             resources: [
+                .copy("Resources/antigravity.pdf"),
                 .copy("Resources/claude.pdf"),
                 .copy("Resources/codex.pdf"),
                 .copy("Resources/opencode.pdf"),

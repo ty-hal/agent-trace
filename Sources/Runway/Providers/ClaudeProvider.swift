@@ -4,7 +4,6 @@ import Foundation
 struct ClaudeProvider: UsageProvider {
     let id = "claude"
     let displayName = "Claude"
-    let shortCode = "CL"
     let logoResource = "claude"
 
     private static let keychainService = "Claude Code-credentials"

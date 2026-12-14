@@ -3,7 +3,6 @@ import Foundation
 struct CodexProvider: UsageProvider {
     let id = "codex"
     let displayName = "Codex"
-    let shortCode = "CX"
     let logoResource = "codex"
 
     func fetchUsage() async throws -> ProviderUsage {

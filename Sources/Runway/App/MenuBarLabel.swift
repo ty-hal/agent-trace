@@ -6,12 +6,6 @@ enum MenuBarLabel {
         let logoResource: String
         let text: String
         let locked: Bool
-
-        init(logoResource: String = "", text: String, locked: Bool) {
-            self.logoResource = logoResource
-            self.text = text
-            self.locked = locked
-        }
     }
 
     private enum Piece {
@@ -24,15 +18,6 @@ enum MenuBarLabel {
             case let .text(string): return string.size()
             }
         }
-    }
-
-    static func tokenText(shortCode: String, usage: ProviderUsage?) -> String {
-        guard let usage else { return "\(shortCode)–" }
-        if usage.isBlocked { return shortCode }
-        guard let window = usage.fiveHour ?? usage.weekly ?? usage.monthly else {
-            return "\(shortCode)–"
-        }
-        return "\(shortCode)\(Int(window.usedPercent.rounded()))"
     }
 
     static func percentText(usage: ProviderUsage?) -> String {

@@ -3,7 +3,6 @@ import Foundation
 struct OpenCodeProvider: UsageProvider {
     let id = "opencode"
     let displayName = "opencode"
-    let shortCode = "OC"
     let logoResource = "opencode"
 
     func fetchUsage() async throws -> ProviderUsage {

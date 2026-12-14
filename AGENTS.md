@@ -5,6 +5,7 @@ Runway is a minimal macOS menu-bar app showing **5-hour**, **weekly**, and (wher
 ## Commands
 
 ```bash
+make start / make install / make capture   # build+launch, install to ~/Applications, render UI PNGs to artifacts/latest/
 swift build                        # debug build (fast compile check)
 swift test                         # credential/cache regression tests
 swift run                          # run unbundled for dev (shows in Dock; resource bundle found beside the executable)
@@ -17,13 +18,15 @@ There is no linter configured. Run `swift test`, then verify app-facing changes 
 building the bundle and observing it in the menu bar. Open the popover with a real
 mouse click (a CGEvent posted at the item's position, from System Events' `position`
 of `menu bar item 1 of menu bar 2`); System Events' `click`/`AXPress` don't open a
-`MenuBarExtra` window. Capture with `screencapture -R` around the item.
+`MenuBarExtra` window. Capture with `screencapture -R` around the item, or run `make capture` for an off-screen render of the popover, menu-bar label and settings (no Screen Recording permission needed).
+
+The menu-bar label is one template image of provider logo + percent (`MenuBarLabel`). `swift test` needs XCTest (full Xcode); Command Line Tools alone can't run it.
 
 ## Architecture
 
 Data flows: **provider -> store -> views + menu-bar label**.
 
-- **`Core/UsageProvider`** — the protocol every monitored app implements (`id`, `displayName`, `shortCode`, `logoResource`, `fetchUsage() async throws -> ProviderUsage`). `ProviderUsage` holds a `fiveHour`, `weekly`, and optional `monthly` `UsageWindow` (each a 0–100 `usedPercent` + optional `resetsAt`). Every provider normalizes to this shape; a nil window is simply not drawn, so only OpenCode Go shows a third bar.
+- **`Core/UsageProvider`** — the protocol every monitored app implements (`id`, `displayName`, `logoResource`, `fetchUsage() async throws -> ProviderUsage`). `ProviderUsage` holds a `fiveHour`, `weekly`, and optional `monthly` `UsageWindow` (each a 0–100 `usedPercent` + optional `resetsAt`). Every provider normalizes to this shape; a nil window is simply not drawn, so only OpenCode Go shows a third bar.
 - **`Core/ProviderRegistry.all`** — the single list of active providers. This is the modularity seam.
 - **`Store/UsageStore`** (`@MainActor`, `.shared`) — owns `[providerID: ProviderState]`, fetches all providers concurrently in a `TaskGroup`, and drives refreshes. Started from `AppDelegate.applicationDidFinishLaunching`, not from a view's `onAppear`. The refresh cadence comes from `AppSettings` (re-scheduled live via a Combine subscription).
 - **`Store/AppSettings`** (`@MainActor`, `.shared`) — user preferences persisted in `UserDefaults`: refresh interval, reset-countdown visibility, per-provider show/hide, and launch-at-login (backed by `SMAppService.mainApp`, not UserDefaults). Single source of truth read by the views and `UsageStore`.

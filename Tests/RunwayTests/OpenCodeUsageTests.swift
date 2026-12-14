@@ -56,7 +56,7 @@ final class OpenCodeUsageTests: XCTestCase {
 
         XCTAssertTrue(usage.monthlyReached)
         XCTAssertTrue(usage.isBlocked)
-        XCTAssertEqual(MenuBarLabel.tokenText(shortCode: "OC", usage: usage), "OC")
+        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "")
     }
 
     func testExhaustedFiveHourWindowReadsAsBlocked() throws {
@@ -65,8 +65,7 @@ final class OpenCodeUsageTests: XCTestCase {
         """).providerUsage
 
         XCTAssertTrue(usage.isBlocked)
-        XCTAssertEqual(
-            MenuBarLabel.tokenText(shortCode: "OC", usage: usage), "OC")
+        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "")
     }
 
     // MARK: - auth.json
@@ -120,7 +119,7 @@ final class OpenCodeUsageTests: XCTestCase {
         XCTAssertEqual(usage.fiveHour?.usedPercent, 100)
         XCTAssertTrue(usage.fiveHourReached)
         XCTAssertTrue(usage.isBlocked)
-        XCTAssertEqual(MenuBarLabel.tokenText(shortCode: "OC", usage: usage), "OC")
+        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "")
     }
 
     func testKeyIsTrimmedSoTheAuthHeaderStaysWellFormed() throws {

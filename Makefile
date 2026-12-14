@@ -1,19 +1,51 @@
-.PHONY: help build start capture
+# Runway builds with the macOS 26.5 SDK: the macOS 27 SDK in this Command Line Tools
+# install ships a SwiftUI macro without its plugin.
+SDKROOT ?= $(shell xcrun --sdk macosx26.5 --show-sdk-path 2>/dev/null)
+export SDKROOT
 
-SDKROOT := $(shell xcrun --sdk macosx26.5 --show-sdk-path 2>/dev/null)
+APP := build/Runway.app
+APP_INSTALL_DIR ?= $(HOME)/Applications
+
+STANDARDS_PROJECT := Runway
+STANDARDS_CUSTOM_HELP := 1
+include ../make/standards.mk
+
+.PHONY: setup build start test check capture install clean
 
 help:
-	@echo "Runway targets:"
-	@echo "  make build    Build release Runway.app"
-	@echo "  make start    Build and launch Runway.app"
-	@echo "  make capture  Render popover, menubar, and settings screenshots to artifacts/latest/"
+	@printf '%s\n' 'Runway commands:' \
+	  '  make setup    Check the Swift toolchain' \
+	  '  make build    Build build/Runway.app' \
+	  '  make start    Build and launch build/Runway.app' \
+	  '  make test     Run unit tests (needs XCTest: full Xcode)' \
+	  '  make check    Release build + unit tests' \
+	  '  make capture  Render popover/menubar/settings PNGs to artifacts/latest/' \
+	  '  make install  Install to ~/Applications and relaunch'
+
+setup:
+	swift --version
 
 build:
-	SDKROOT="$(SDKROOT)" ./Scripts/build-app.sh release
+	./Scripts/build-app.sh release
 
 start: build
-	pkill -x Runway 2>/dev/null || true
-	open build/Runway.app
+	-pkill -x Runway
+	open $(APP)
+
+test:
+	swift test
+
+check: build test
 
 capture: build
-	./build/Runway.app/Contents/MacOS/Runway --capture artifacts/latest
+	$(APP)/Contents/MacOS/Runway --capture artifacts/latest
+
+install: build
+	-pkill -x Runway
+	mkdir -p "$(APP_INSTALL_DIR)"
+	rm -rf "$(APP_INSTALL_DIR)/Runway.app"
+	ditto $(APP) "$(APP_INSTALL_DIR)/Runway.app"
+	open "$(APP_INSTALL_DIR)/Runway.app"
+
+clean:
+	rm -rf build .build artifacts

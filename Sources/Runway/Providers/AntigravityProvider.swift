@@ -3,7 +3,6 @@ import Foundation
 struct AntigravityProvider: UsageProvider {
     let id = "antigravity"
     let displayName = "Antigravity"
-    let shortCode = "AGY"
     let logoResource = "antigravity"
 
     func fetchUsage() async throws -> ProviderUsage {

@@ -19,7 +19,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/popover.png" alt="Runway popover showing Claude, Codex, and OpenCode Go usage" width="320"><br><br>
+  <img src="docs/popover.png" alt="Runway popover showing Codex and Antigravity usage" width="320"><br><br>
   <img src="docs/menubar.png" alt="Runway menu-bar label" width="290">
 </p>
 
@@ -29,7 +29,7 @@
   so there's nothing to log into.
 - Shows each provider's rolling 5-hour and 7-day windows — plus a monthly one
   where the provider has it — with a percentage and an optional reset countdown.
-- The menu-bar label shows every provider's current 5-hour usage at a glance.
+- The menu-bar label shows each provider's logo and current 5-hour usage (e.g. `26%`) at a glance.
 - Refreshes on launch, on a configurable interval (default 5 min), and on demand.
 - Settings (⌘,): launch at login, refresh interval (presets or a custom value),
   per-provider show/hide, and a toggle for the reset countdown.
@@ -41,15 +41,15 @@
 | Claude Code | login Keychain item `Claude Code-credentials` (falls back to `~/.claude/.credentials.json`) | `GET api.anthropic.com/api/oauth/usage`  |
 | Codex       | `~/.codex/auth.json`                                                                        | `GET chatgpt.com/backend-api/wham/usage` |
 | OpenCode Go | `~/.local/share/opencode/auth.json` (or `OPENCODE_API_KEY`)                                 | `GET opencode.ai/zen/go/v1/usage`        |
-| Antigravity | Signed-in Google Antigravity CLI at `~/.local/bin/agy` | `agy usage --json` |
+| Antigravity | Signed-in Google Antigravity CLI at `~/.local/bin/agy`                                      | `agy usage --json`                       |
 
 Claude tokens are **not** refreshed by Runway (the CLI rotates them); if the
 session is expired it asks you to run `claude`. Codex tokens are refreshed and
 written back to `auth.json`, matching what the CLI does. OpenCode Go uses a
 long-lived API key, so there is nothing to refresh.
 
-Antigravity shows the Gemini and shared Claude/GPT quotas in one card. The AGY
-menu-bar token summarizes Gemini usage.
+Antigravity has two separate quota pools, shown in one card: Gemini models, and a
+shared Claude/GPT pool (Claude Opus/Sonnet). The menu-bar value summarizes Gemini usage.
 
 OpenCode Go's limits are dollar caps — $12 per 5 hours, $30 weekly, $60 monthly —
 so its card shows a third **Monthly** bar. Claude and Codex have no monthly cap
@@ -66,8 +66,9 @@ A notarized, stapled build straight from [Releases](https://github.com/saadjs/Ru
 ## Build & run
 
 ```bash
-./Scripts/build-app.sh release   # builds build/Runway.app (ad-hoc signed)
-open build/Runway.app
+make start     # builds build/Runway.app (ad-hoc signed) and launches it
+make install   # copies it to ~/Applications and relaunches (use this for Launch at login)
+make capture   # renders popover/menubar/settings PNGs to artifacts/latest/
 ```
 
 For development you can also just `swift run`.
@@ -107,8 +108,8 @@ Everything else (refresh loop, UI, menu-bar label) picks it up automatically.
 Sources/Runway/
   App/        RunwayApp.swift        MenuBarExtra + accessory policy
   Core/       UsageModels, UsageProvider, ProviderRegistry, Keychain
-  Providers/  ClaudeProvider, CodexProvider, OpenCodeProvider
+  Providers/  ClaudeProvider, CodexProvider, OpenCodeProvider, AntigravityProvider
   Store/      UsageStore, AppSettings    refresh loop + state, preferences
   Views/      MenuView, ProviderCardView, UsageBarView, SettingsView, Support
-  Resources/  claude.pdf, codex.pdf, opencode.pdf   official logos (template-tinted)
+  Resources/  claude, codex, opencode, antigravity (.pdf)   official logos (template-tinted)
 ```
