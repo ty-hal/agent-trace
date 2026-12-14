@@ -13,17 +13,32 @@ enum Logo {
     }()
 
     @MainActor private static var loaded: [String: Image] = [:]
+    @MainActor private static var loadedNS: [String: NSImage] = [:]
+
+    @MainActor static func nsImage(_ name: String, pointSize: CGFloat = 13) -> NSImage {
+        let key = "\(name)@\(Int(pointSize))"
+        if let cached = loadedNS[key] { return cached }
+        let image: NSImage
+        if let url = resources?.url(forResource: name, withExtension: "pdf"),
+           let pdf = NSImage(contentsOf: url) {
+            pdf.isTemplate = true
+            pdf.size = NSSize(width: pointSize, height: pointSize)
+            image = pdf
+        } else {
+            let symbolName = name == "antigravity" ? "sparkles" : "app.dashed"
+            let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
+            let sym = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(config) ?? NSImage(size: NSSize(width: pointSize, height: pointSize))
+            sym.isTemplate = true
+            image = sym
+        }
+        loadedNS[key] = image
+        return image
+    }
 
     @MainActor static func image(_ name: String) -> Image {
         if let image = loaded[name] { return image }
-        let image: Image
-        if let url = resources?.url(forResource: name, withExtension: "pdf"),
-           let nsImage = NSImage(contentsOf: url) {
-            nsImage.isTemplate = true
-            image = Image(nsImage: nsImage)
-        } else {
-            image = Image(systemName: name == "antigravity" ? "sparkles" : "app.dashed")
-        }
+        let image = Image(nsImage: nsImage(name, pointSize: 14))
         loaded[name] = image
         return image
     }

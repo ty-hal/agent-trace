@@ -3,8 +3,15 @@ import AppKit
 /// One template image: `MenuBarExtra` labels silently drop anything beyond an `Image` + one `Text`.
 enum MenuBarLabel {
     struct Token: Equatable {
+        let logoResource: String
         let text: String
         let locked: Bool
+
+        init(logoResource: String = "", text: String, locked: Bool) {
+            self.logoResource = logoResource
+            self.text = text
+            self.locked = locked
+        }
     }
 
     private enum Piece {
@@ -28,10 +35,19 @@ enum MenuBarLabel {
         return "\(shortCode)\(Int(window.usedPercent.rounded()))"
     }
 
+    static func percentText(usage: ProviderUsage?) -> String {
+        guard let usage else { return "–" }
+        if usage.isBlocked { return "" }
+        guard let window = usage.fiveHour ?? usage.weekly ?? usage.monthly else {
+            return "–"
+        }
+        return "\(Int(window.usedPercent.rounded()))%"
+    }
+
     @MainActor private static var lastRendered: (tokens: [Token], fontSize: CGFloat, image: NSImage)?
 
     @MainActor static func image(tokens: [Token]) -> NSImage {
-        let font = NSFont.menuBarFont(ofSize: 0)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: NSFont.menuBarFont(ofSize: 0).pointSize - 1, weight: .medium)
         if let lastRendered, lastRendered.tokens == tokens, lastRendered.fontSize == font.pointSize {
             return lastRendered.image
         }
@@ -40,9 +56,9 @@ enum MenuBarLabel {
         return image
     }
 
-    private static func render(tokens: [Token], font: NSFont) -> NSImage {
+    @MainActor private static func render(tokens: [Token], font: NSFont) -> NSImage {
         let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
-        let symbolConfig = NSImage.SymbolConfiguration(pointSize: font.pointSize, weight: .regular)
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: font.pointSize - 1, weight: .medium)
 
         func symbol(_ name: String) -> NSImage? {
             let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
@@ -52,13 +68,21 @@ enum MenuBarLabel {
         }
 
         var laidOut: [(piece: Piece, gap: CGFloat)] = []
-        if let gauge = symbol("gauge.with.needle") {
-            laidOut.append((.image(gauge), 0))
+        if tokens.isEmpty, let fallback = symbol("sparkles") {
+            laidOut.append((.image(fallback), 0))
         }
         for (index, token) in tokens.enumerated() {
-            laidOut.append((.text(NSAttributedString(string: token.text, attributes: attributes)),
-                            index == 0 ? 5 : 8))
-            if token.locked, let lock = symbol("lock") {
+            let leadingGap: CGFloat = index == 0 ? 0 : 8
+            if !token.logoResource.isEmpty {
+                let icon = Logo.nsImage(token.logoResource, pointSize: 16)
+                laidOut.append((.image(icon), leadingGap))
+                if !token.text.isEmpty {
+                    laidOut.append((.text(NSAttributedString(string: token.text, attributes: attributes)), 3))
+                }
+            } else if !token.text.isEmpty {
+                laidOut.append((.text(NSAttributedString(string: token.text, attributes: attributes)), leadingGap))
+            }
+            if token.locked, let lock = symbol("lock.fill") {
                 laidOut.append((.image(lock), 2))
             }
         }

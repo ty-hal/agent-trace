@@ -22,15 +22,17 @@ struct RunwayApp: App {
 
     private var menuBarTokens: [MenuBarLabel.Token] {
         store.providers.filter { settings.isVisible($0) }.map { provider in
-            MenuBarLabel.Token(text: tokenText(for: provider), locked: isBlocked(provider))
+            MenuBarLabel.Token(logoResource: provider.logoResource,
+                               text: percentText(for: provider),
+                               locked: isBlocked(provider))
         }
     }
 
-    private func tokenText(for provider: any UsageProvider) -> String {
+    private func percentText(for provider: any UsageProvider) -> String {
         if case let .loaded(usage) = store.state(for: provider) {
-            return MenuBarLabel.tokenText(shortCode: provider.shortCode, usage: usage)
+            return MenuBarLabel.percentText(usage: usage)
         }
-        return MenuBarLabel.tokenText(shortCode: provider.shortCode, usage: nil)
+        return MenuBarLabel.percentText(usage: nil)
     }
 
     private func isBlocked(_ provider: any UsageProvider) -> Bool {
@@ -42,6 +44,7 @@ struct RunwayApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApplication.shared.setActivationPolicy(.accessory)
+        if CaptureSuite.runIfRequested() { return }
         UsageStore.shared.start()
     }
 }
