@@ -243,9 +243,9 @@ final class MenuViewController: NSViewController {
     }
 
     private func configureIconButton(_ button: NSButton, symbol: String, tooltip: String, keyEquivalent: String, action: Selector) {
-        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)?.withSymbolConfiguration(config)
+        button.image = Self.headerSymbolImage(symbol, accessibilityDescription: tooltip)
         button.imagePosition = .imageOnly
+        button.imageScaling = .scaleNone
         button.isBordered = false
         button.bezelStyle = .inline
         button.contentTintColor = .secondaryLabelColor
@@ -259,6 +259,29 @@ final class MenuViewController: NSViewController {
             button.widthAnchor.constraint(equalToConstant: 24),
             button.heightAnchor.constraint(equalToConstant: 24),
         ])
+    }
+
+    /// SF Symbols keep their own alignment-rect insets, so raw `gearshape` / `arrow.clockwise`
+    /// images sit on different optical midYs inside identically sized buttons. Redraw each
+    /// symbol into a fixed square centered on its alignment rect so the header icons share a centerline.
+    private static func headerSymbolImage(_ symbolName: String, accessibilityDescription: String) -> NSImage? {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityDescription)?
+            .withSymbolConfiguration(config) else { return nil }
+
+        let canvas = NSSize(width: 24, height: 24)
+        let image = NSImage(size: canvas, flipped: false) { bounds in
+            let alignment = symbol.alignmentRect
+            let origin = NSPoint(
+                x: bounds.midX - alignment.midX,
+                y: bounds.midY - alignment.midY
+            )
+            symbol.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1)
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = accessibilityDescription
+        return image
     }
 
     @objc private func handleSettings() {
