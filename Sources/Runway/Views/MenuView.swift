@@ -263,18 +263,19 @@ final class MenuViewController: NSViewController {
 
     /// SF Symbols keep their own alignment-rect insets, so raw `gearshape` / `arrow.clockwise`
     /// images sit on different optical midYs inside identically sized buttons. Redraw each
-    /// symbol into a fixed square centered on its alignment rect so the header icons share a centerline.
+    /// symbol into a fixed square centered on its *visible ink* bounds so the header icons
+    /// share a centerline in captures (alignment-rect centering alone left ~1.5px drift).
     private static func headerSymbolImage(_ symbolName: String, accessibilityDescription: String) -> NSImage? {
         let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
         guard let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: accessibilityDescription)?
             .withSymbolConfiguration(config) else { return nil }
 
+        let inkBounds = visibleInkBounds(of: symbol) ?? CGRect(origin: .zero, size: symbol.size)
         let canvas = NSSize(width: 24, height: 24)
         let image = NSImage(size: canvas, flipped: false) { bounds in
-            let alignment = symbol.alignmentRect
             let origin = NSPoint(
-                x: bounds.midX - alignment.midX,
-                y: bounds.midY - alignment.midY
+                x: bounds.midX - inkBounds.midX,
+                y: bounds.midY - inkBounds.midY
             )
             symbol.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1)
             return true
@@ -282,6 +283,63 @@ final class MenuViewController: NSViewController {
         image.isTemplate = true
         image.accessibilityDescription = accessibilityDescription
         return image
+    }
+
+    /// Point-space bounding box of non-transparent pixels in `symbol`, or nil if empty.
+    private static func visibleInkBounds(of symbol: NSImage) -> CGRect? {
+        let scale: CGFloat = 2
+        let pixelWidth = max(1, Int(ceil(symbol.size.width * scale)))
+        let pixelHeight = max(1, Int(ceil(symbol.size.height * scale)))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelWidth,
+            pixelsHigh: pixelHeight,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+
+        rep.size = symbol.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        symbol.draw(
+            in: NSRect(origin: .zero, size: symbol.size),
+            from: .zero,
+            operation: .copy,
+            fraction: 1
+        )
+        NSGraphicsContext.restoreGraphicsState()
+
+        var minX = pixelWidth
+        var minY = pixelHeight
+        var maxX = -1
+        var maxY = -1
+        for y in 0..<pixelHeight {
+            for x in 0..<pixelWidth {
+                // Alpha threshold ignores faint antialias fringe so bbox centers stay stable.
+                if rep.colorAt(x: x, y: y)?.alphaComponent ?? 0 > 0.2 {
+                    minX = min(minX, x)
+                    minY = min(minY, y)
+                    maxX = max(maxX, x)
+                    maxY = max(maxY, y)
+                }
+            }
+        }
+        guard maxX >= minX, maxY >= minY else { return nil }
+
+        // NSBitmapImageRep is top-down; convert to AppKit bottom-left point space.
+        let top = CGFloat(minY) / scale
+        let bottom = CGFloat(maxY + 1) / scale
+        return CGRect(
+            x: CGFloat(minX) / scale,
+            y: symbol.size.height - bottom,
+            width: CGFloat(maxX - minX + 1) / scale,
+            height: bottom - top
+        )
     }
 
     @objc private func handleSettings() {
