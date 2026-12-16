@@ -1,97 +1,285 @@
-import SwiftUI
+import AppKit
 
-struct MenuView: View {
-    @ObservedObject var store: UsageStore
-    @ObservedObject private var settings = AppSettings.shared
-    @Environment(\.openWindow) private var openWindow
+@MainActor
+final class MenuViewController: NSViewController {
+    private let store: UsageStore
+    private let sessionStore: SessionStore
+    private let settings: AppSettings
+    private let onOpenSettings: () -> Void
+    private let onSelectSession: ((AgentSession) -> Void)?
+    private var observers: [NSObjectProtocol] = []
 
-    private var visibleProviders: [any UsageProvider] {
-        store.providers.filter { settings.isVisible($0) }
+    private let contentStack = NSStackView()
+    private let sessionsContainer = NSStackView()
+    private let cardsContainer = NSStackView()
+    private let refreshButton = PointerButton()
+    private let footerLabel = NSTextField(labelWithString: "")
+
+    init(
+        store: UsageStore,
+        sessionStore: SessionStore? = nil,
+        settings: AppSettings? = nil,
+        onOpenSettings: @escaping () -> Void = {},
+        onSelectSession: ((AgentSession) -> Void)? = nil
+    ) {
+        self.store = store
+        self.sessionStore = sessionStore ?? .shared
+        self.settings = settings ?? .shared
+        self.onOpenSettings = onOpenSettings
+        self.onSelectSession = onSelectSession
+        super.init(nibName: nil, bundle: nil)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 4) {
-                Text("Runway").font(.headline)
-                Spacer(minLength: 8)
-                Button { openSettings() } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(PopoverActionButtonStyle())
-                .help("Settings")
-                .keyboardShortcut(",", modifiers: .command)
-                Button {
-                    Task { await store.refresh(force: true) }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .medium))
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(PopoverActionButtonStyle())
-                .disabled(store.isRefreshing)
-                .help("Refresh now")
-                .keyboardShortcut("r", modifiers: .command)
-            }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
-            if visibleProviders.isEmpty {
-                Text("All providers hidden — enable them in Settings.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                ForEach(visibleProviders, id: \.id) { provider in
-                    ProviderCardView(provider: provider,
-                                     state: store.state(for: provider),
-                                     showResetCountdown: settings.showResetCountdown)
-                }
-            }
-
-            Divider()
-
-            HStack(alignment: .center) {
-                Text(footerText)
-                Spacer(minLength: 8)
-                Button("Quit") { NSApplication.shared.terminate(nil) }
-                    .buttonStyle(PopoverActionButtonStyle(horizontalPadding: 8, verticalPadding: 3))
-                    .help("Quit Runway")
-                    .keyboardShortcut("q", modifiers: .command)
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+    deinit {
+        for observer in observers {
+            NotificationCenter.default.removeObserver(observer)
         }
-        .padding()
-        .frame(width: 320)
-        .onAppear { Task { await store.refresh() } }
     }
 
-    private func openSettings() {
-        openWindow(id: SettingsWindow.id)
-        NSApp.activate()
+    override func loadView() {
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        // Header
+        let titleLabel = NSTextField(labelWithString: "Runway")
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = .labelColor
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let settingsButton = makeIconButton(symbol: "gearshape", tooltip: "Settings", keyEquivalent: ",", action: #selector(handleSettings))
+        configureIconButton(refreshButton, symbol: "arrow.clockwise", tooltip: "Refresh now", keyEquivalent: "r", action: #selector(handleRefresh))
+
+        let header = NSStackView(views: [titleLabel, spacer, settingsButton, refreshButton])
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 4
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        sessionsContainer.orientation = .vertical
+        sessionsContainer.alignment = .leading
+        sessionsContainer.spacing = 6
+        sessionsContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        // Provider cards stack
+        cardsContainer.orientation = .vertical
+        cardsContainer.alignment = .leading
+        cardsContainer.spacing = 12
+        cardsContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        // Divider
+        let divider = NSBox()
+        divider.boxType = .separator
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        // Footer
+        footerLabel.font = .systemFont(ofSize: 11)
+        footerLabel.textColor = .secondaryLabelColor
+        footerLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        footerLabel.lineBreakMode = .byTruncatingTail
+
+        let quitButton = PointerButton(title: "Quit", target: self, action: #selector(handleQuit))
+        quitButton.isBordered = false
+        quitButton.font = .systemFont(ofSize: 11)
+        quitButton.contentTintColor = .secondaryLabelColor
+        quitButton.toolTip = "Quit Runway"
+        quitButton.keyEquivalent = "q"
+        quitButton.keyEquivalentModifierMask = .command
+
+        let footerSpacer = NSView()
+        footerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let footer = NSStackView(views: [footerLabel, footerSpacer, quitButton])
+        footer.orientation = .horizontal
+        footer.alignment = .centerY
+        footer.spacing = 8
+        footer.translatesAutoresizingMaskIntoConstraints = false
+
+        contentStack.orientation = .vertical
+        contentStack.alignment = .leading
+        contentStack.spacing = 12
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        contentStack.addArrangedSubview(header)
+        contentStack.addArrangedSubview(sessionsContainer)
+        contentStack.addArrangedSubview(cardsContainer)
+        contentStack.addArrangedSubview(divider)
+        contentStack.addArrangedSubview(footer)
+
+        root.addSubview(contentStack)
+
+        NSLayoutConstraint.activate([
+            root.widthAnchor.constraint(equalToConstant: 320),
+            contentStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
+            contentStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
+            contentStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            contentStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
+            header.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            sessionsContainer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            cardsContainer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            divider.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            footer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            settingsButton.centerYAnchor.constraint(equalTo: refreshButton.centerYAnchor),
+        ])
+
+        self.view = root
+        reloadContent()
+        observeChanges()
     }
 
-    private var footerText: String {
-        guard let updated = store.lastUpdated else { return "Updating…" }
-        return "Updated \(updated.formatted(date: .omitted, time: .shortened))"
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        sessionStore.isPopoverOpen = true
+        Task {
+            await store.refresh()
+            await sessionStore.refresh()
+        }
+    }
+
+    override func viewDidDisappear() {
+        super.viewDidDisappear()
+        sessionStore.isPopoverOpen = false
+    }
+
+    private func observeChanges() {
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: UsageStore.didChangeNotification, object: store, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadContent() }
+        })
+        observers.append(center.addObserver(forName: SessionStore.didChangeNotification, object: sessionStore, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadContent() }
+        })
+        observers.append(center.addObserver(forName: AppSettings.didChangeNotification, object: settings, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadContent() }
+        })
+        observers.append(center.addObserver(forName: PowerAssertionManager.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadContent() }
+        })
+    }
+
+    func reloadContent() {
+        for subview in sessionsContainer.arrangedSubviews {
+            sessionsContainer.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+        for subview in cardsContainer.arrangedSubviews {
+            cardsContainer.removeArrangedSubview(subview)
+            subview.removeFromSuperview()
+        }
+
+        if settings.sessionMonitoringEnabled {
+            var listed = sessionStore.activeSessions
+            let recent = sessionStore.recentCompletedSessions
+            // Prefer active; fill with recent up to a compact cap.
+            for session in recent where listed.count < 5 {
+                if !listed.contains(where: { $0.id == session.id }) {
+                    listed.append(session)
+                }
+            }
+            let list = SessionListView(sessions: listed) { [weak self] session in
+                self?.handleSessionSelect(session)
+            }
+            sessionsContainer.addArrangedSubview(list)
+            list.widthAnchor.constraint(equalTo: sessionsContainer.widthAnchor).isActive = true
+            sessionsContainer.isHidden = false
+        } else {
+            sessionsContainer.isHidden = true
+        }
+
+        let visibleProviders = store.providers.filter { settings.isVisible($0) }
+        if visibleProviders.isEmpty {
+            let emptyLabel = NSTextField(wrappingLabelWithString: "All providers hidden — enable them in Settings.")
+            emptyLabel.font = .systemFont(ofSize: 12)
+            emptyLabel.textColor = .secondaryLabelColor
+            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+            cardsContainer.addArrangedSubview(emptyLabel)
+            emptyLabel.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
+        } else {
+            for provider in visibleProviders {
+                let card = ProviderCardView(
+                    provider: provider,
+                    state: store.state(for: provider),
+                    showResetCountdown: settings.showResetCountdown
+                )
+                cardsContainer.addArrangedSubview(card)
+                card.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
+            }
+        }
+
+        refreshButton.isEnabled = !store.isRefreshing && !sessionStore.isRefreshing
+        var footerParts: [String] = []
+        if PowerAssertionManager.shared.isHolding {
+            footerParts.append("Keeping Mac awake")
+        }
+        if let updated = store.lastUpdated {
+            footerParts.append("Updated \(updated.formatted(date: .omitted, time: .shortened))")
+        } else {
+            footerParts.append("Updating…")
+        }
+        footerLabel.stringValue = footerParts.joined(separator: " · ")
+
+        view.layoutSubtreeIfNeeded()
+        preferredContentSize = view.fittingSize
+    }
+
+    private func handleSessionSelect(_ session: AgentSession) {
+        if let onSelectSession {
+            onSelectSession(session)
+            return
+        }
+        if let url = session.openURL {
+            T3CodeApp.open(url)
+        }
+        view.window?.close()
+    }
+
+    private func makeIconButton(symbol: String, tooltip: String, keyEquivalent: String, action: Selector) -> NSButton {
+        let button = PointerButton()
+        configureIconButton(button, symbol: symbol, tooltip: tooltip, keyEquivalent: keyEquivalent, action: action)
+        return button
+    }
+
+    private func configureIconButton(_ button: NSButton, symbol: String, tooltip: String, keyEquivalent: String, action: Selector) {
+        let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tooltip)?.withSymbolConfiguration(config)
+        button.imagePosition = .imageOnly
+        button.isBordered = false
+        button.bezelStyle = .inline
+        button.contentTintColor = .secondaryLabelColor
+        button.target = self
+        button.action = action
+        button.toolTip = tooltip
+        button.keyEquivalent = keyEquivalent
+        button.keyEquivalentModifierMask = .command
+        button.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            button.widthAnchor.constraint(equalToConstant: 24),
+            button.heightAnchor.constraint(equalToConstant: 24),
+        ])
+    }
+
+    @objc private func handleSettings() {
+        onOpenSettings()
+    }
+
+    @objc private func handleRefresh() {
+        Task {
+            await store.refresh(force: true)
+            await sessionStore.refresh(force: true)
+        }
+    }
+
+    @objc private func handleQuit() {
+        NSApplication.shared.terminate(nil)
     }
 }
 
-private struct PopoverActionButtonStyle: ButtonStyle {
-    var horizontalPadding: CGFloat = 0
-    var verticalPadding: CGFloat = 0
-    @State private var isHovered = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, verticalPadding)
-            .foregroundStyle(isHovered || configuration.isPressed ? .primary : .secondary)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.14 : (isHovered ? 0.08 : 0)))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .onHover { isHovered = $0 }
+private final class PointerButton: NSButton {
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
     }
 }

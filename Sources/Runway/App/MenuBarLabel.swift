@@ -6,6 +6,8 @@ enum MenuBarLabel {
         let logoResource: String
         let text: String
         let locked: Bool
+        /// Compact active-session count for this provider (0 hides the indicator).
+        var activeCount: Int = 0
     }
 
     private enum Piece {
@@ -69,6 +71,10 @@ enum MenuBarLabel {
             }
             if token.locked, let lock = symbol("lock.fill") {
                 laidOut.append((.image(lock), 2))
+            }
+            if token.activeCount > 0 {
+                let marker = token.activeCount == 1 ? "•" : "•\(min(token.activeCount, 9))"
+                laidOut.append((.text(NSAttributedString(string: marker, attributes: attributes)), 2))
             }
         }
 

@@ -1,31 +1,101 @@
 import Foundation
 import ServiceManagement
-import SwiftUI
 
 @MainActor
-final class AppSettings: ObservableObject {
+final class AppSettings {
     static let shared = AppSettings()
 
     static let refreshPresets = [1, 2, 5, 10, 15, 30]
     static let refreshRange = 1...240
+
+    static let didChangeNotification = Notification.Name("RunwayAppSettingsDidChange")
+    static let refreshIntervalChangedNotification = Notification.Name("RunwayRefreshIntervalDidChange")
+    static let hiddenProvidersChangedNotification = Notification.Name("RunwayHiddenProvidersDidChange")
 
     private let defaults = UserDefaults.standard
     private enum Key {
         static let refreshIntervalMinutes = "refreshIntervalMinutes"
         static let showResetCountdown = "showResetCountdown"
         static let hiddenProviderIDs = "hiddenProviderIDs"
+        static let sessionMonitoringEnabled = "sessionMonitoringEnabled"
+        static let sessionNotificationsEnabled = "sessionNotificationsEnabled"
+        static let preventIdleSleepWhileWorking = "preventIdleSleepWhileWorking"
+        static let preventSleepOnBattery = "preventSleepOnBattery"
+        static let preventSleepMinBatteryPercent = "preventSleepMinBatteryPercent"
     }
 
-    @Published var refreshIntervalMinutes: Int {
-        didSet { defaults.set(refreshIntervalMinutes, forKey: Key.refreshIntervalMinutes) }
+    var refreshIntervalMinutes: Int {
+        didSet {
+            guard refreshIntervalMinutes != oldValue else { return }
+            defaults.set(refreshIntervalMinutes, forKey: Key.refreshIntervalMinutes)
+            NotificationCenter.default.post(name: Self.refreshIntervalChangedNotification, object: self)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
     }
-    @Published var showResetCountdown: Bool {
-        didSet { defaults.set(showResetCountdown, forKey: Key.showResetCountdown) }
+
+    var showResetCountdown: Bool {
+        didSet {
+            guard showResetCountdown != oldValue else { return }
+            defaults.set(showResetCountdown, forKey: Key.showResetCountdown)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
     }
-    @Published var hiddenProviderIDs: Set<String> {
-        didSet { defaults.set(Array(hiddenProviderIDs), forKey: Key.hiddenProviderIDs) }
+
+    var hiddenProviderIDs: Set<String> {
+        didSet {
+            guard hiddenProviderIDs != oldValue else { return }
+            defaults.set(Array(hiddenProviderIDs), forKey: Key.hiddenProviderIDs)
+            NotificationCenter.default.post(name: Self.hiddenProvidersChangedNotification, object: self)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
     }
-    @Published private(set) var launchAtLogin: Bool
+
+    var sessionMonitoringEnabled: Bool {
+        didSet {
+            guard sessionMonitoringEnabled != oldValue else { return }
+            defaults.set(sessionMonitoringEnabled, forKey: Key.sessionMonitoringEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var sessionNotificationsEnabled: Bool {
+        didSet {
+            guard sessionNotificationsEnabled != oldValue else { return }
+            defaults.set(sessionNotificationsEnabled, forKey: Key.sessionNotificationsEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var preventIdleSleepWhileWorking: Bool {
+        didSet {
+            guard preventIdleSleepWhileWorking != oldValue else { return }
+            defaults.set(preventIdleSleepWhileWorking, forKey: Key.preventIdleSleepWhileWorking)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var preventSleepOnBattery: Bool {
+        didSet {
+            guard preventSleepOnBattery != oldValue else { return }
+            defaults.set(preventSleepOnBattery, forKey: Key.preventSleepOnBattery)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var preventSleepMinBatteryPercent: Int {
+        didSet {
+            let clamped = min(max(preventSleepMinBatteryPercent, 5), 95)
+            if clamped != preventSleepMinBatteryPercent {
+                preventSleepMinBatteryPercent = clamped
+                return
+            }
+            guard preventSleepMinBatteryPercent != oldValue else { return }
+            defaults.set(preventSleepMinBatteryPercent, forKey: Key.preventSleepMinBatteryPercent)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    private(set) var launchAtLogin: Bool
 
     private init() {
         let stored = defaults.object(forKey: Key.refreshIntervalMinutes) as? Int
@@ -34,6 +104,12 @@ final class AppSettings: ObservableObject {
         } ?? 5
         showResetCountdown = defaults.object(forKey: Key.showResetCountdown) as? Bool ?? true
         hiddenProviderIDs = Set(defaults.array(forKey: Key.hiddenProviderIDs) as? [String] ?? [])
+        sessionMonitoringEnabled = defaults.object(forKey: Key.sessionMonitoringEnabled) as? Bool ?? true
+        sessionNotificationsEnabled = defaults.object(forKey: Key.sessionNotificationsEnabled) as? Bool ?? false
+        preventIdleSleepWhileWorking = defaults.object(forKey: Key.preventIdleSleepWhileWorking) as? Bool ?? false
+        preventSleepOnBattery = defaults.object(forKey: Key.preventSleepOnBattery) as? Bool ?? false
+        let storedBattery = defaults.object(forKey: Key.preventSleepMinBatteryPercent) as? Int ?? 25
+        preventSleepMinBatteryPercent = min(max(storedBattery, 5), 95)
         launchAtLogin = Self.isLoginEnabled
     }
 
@@ -48,6 +124,7 @@ final class AppSettings: ObservableObject {
             NSLog("Runway: launch-at-login \(enabled ? "register" : "unregister") failed: \(error.localizedDescription)")
         }
         launchAtLogin = Self.isLoginEnabled
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 
     private static var isLoginEnabled: Bool {
