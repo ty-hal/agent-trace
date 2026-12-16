@@ -1,9 +1,9 @@
 import Foundation
-import XCTest
+import Testing
 @testable import Runway
 
-final class OpenCodeUsageTests: XCTestCase {
-    func testMapsAllThreeWindows() throws {
+struct OpenCodeUsageTests {
+    @Test func testMapsAllThreeWindows() throws {
         let usage = try decode("""
         {
           "usage": {
@@ -14,36 +14,36 @@ final class OpenCodeUsageTests: XCTestCase {
         }
         """).providerUsage
 
-        XCTAssertEqual(usage.fiveHour?.usedPercent, 12)
-        XCTAssertEqual(usage.weekly?.usedPercent, 37)
-        XCTAssertEqual(usage.monthly?.usedPercent, 18)
-        XCTAssertEqual(usage.planLabel, "Go")
+        #expect(usage.fiveHour?.usedPercent == 12)
+        #expect(usage.weekly?.usedPercent == 37)
+        #expect(usage.monthly?.usedPercent == 18)
+        #expect(usage.planLabel == "Go")
 
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        XCTAssertEqual(usage.fiveHour?.resetsAt, formatter.date(from: "2026-08-16T07:25:27.719Z"))
+        #expect(usage.fiveHour?.resetsAt == formatter.date(from: "2026-08-16T07:25:27.719Z"))
     }
 
-    func testParsesResetWithoutFractionalSeconds() throws {
+    @Test func testParsesResetWithoutFractionalSeconds() throws {
         let usage = try decode("""
         { "usage": { "rolling": { "percent": 5, "resetsAt": "2026-08-16T07:25:27Z" } } }
         """).providerUsage
 
         let formatter = ISO8601DateFormatter()
-        XCTAssertEqual(usage.fiveHour?.resetsAt, formatter.date(from: "2026-08-16T07:25:27Z"))
-        XCTAssertNil(usage.weekly)
+        #expect(usage.fiveHour?.resetsAt == formatter.date(from: "2026-08-16T07:25:27Z"))
+        #expect(usage.weekly == nil)
     }
 
-    func testMissingWindowsDoNotFakeZeroUsage() throws {
+    @Test func testMissingWindowsDoNotFakeZeroUsage() throws {
         let usage = try decode(#"{ "usage": {} }"#).providerUsage
 
-        XCTAssertNil(usage.fiveHour)
-        XCTAssertNil(usage.weekly)
-        XCTAssertNil(usage.monthly)
-        XCTAssertFalse(usage.isBlocked)
+        #expect(usage.fiveHour == nil)
+        #expect(usage.weekly == nil)
+        #expect(usage.monthly == nil)
+        #expect(!usage.isBlocked)
     }
 
-    func testExhaustedMonthlyCapReadsAsBlocked() throws {
+    @Test func testExhaustedMonthlyCapReadsAsBlocked() throws {
         let usage = try decode("""
         {
           "usage": {
@@ -54,23 +54,23 @@ final class OpenCodeUsageTests: XCTestCase {
         }
         """).providerUsage
 
-        XCTAssertTrue(usage.monthlyReached)
-        XCTAssertTrue(usage.isBlocked)
-        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "")
+        #expect(usage.monthlyReached)
+        #expect(usage.isBlocked)
+        #expect(MenuBarLabel.percentText(usage: usage) == "")
     }
 
-    func testExhaustedFiveHourWindowReadsAsBlocked() throws {
+    @Test func testExhaustedFiveHourWindowReadsAsBlocked() throws {
         let usage = try decode("""
         { "usage": { "rolling": { "percent": 100 }, "weekly": { "percent": 61 } } }
         """).providerUsage
 
-        XCTAssertTrue(usage.isBlocked)
-        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "")
+        #expect(usage.isBlocked)
+        #expect(MenuBarLabel.percentText(usage: usage) == "")
     }
 
     // MARK: - auth.json
 
-    func testReadsAPIKeyFromCLIAuthFile() throws {
+    @Test func testReadsAPIKeyFromCLIAuthFile() throws {
         let key = OpenCodeAuth.apiKey(fromAuthJSON: Data("""
         {
           "openai": { "type": "oauth", "access": "ey…", "refresh": "rt…" },
@@ -78,16 +78,16 @@ final class OpenCodeUsageTests: XCTestCase {
         }
         """.utf8))
 
-        XCTAssertEqual(key, "sk-test-key")
+        #expect(key == "sk-test-key")
     }
 
-    func testMissingOrEmptyGoEntryYieldsNoKey() throws {
-        XCTAssertNil(OpenCodeAuth.apiKey(fromAuthJSON: Data(#"{"openai":{"type":"oauth"}}"#.utf8)))
-        XCTAssertNil(OpenCodeAuth.apiKey(fromAuthJSON: Data(#"{"opencode-go":{"type":"api","key":""}}"#.utf8)))
-        XCTAssertNil(OpenCodeAuth.apiKey(fromAuthJSON: Data("not json".utf8)))
+    @Test func testMissingOrEmptyGoEntryYieldsNoKey() throws {
+        #expect(OpenCodeAuth.apiKey(fromAuthJSON: Data(#"{"openai":{"type":"oauth"}}"#.utf8)) == nil)
+        #expect(OpenCodeAuth.apiKey(fromAuthJSON: Data(#"{"opencode-go":{"type":"api","key":""}}"#.utf8)) == nil)
+        #expect(OpenCodeAuth.apiKey(fromAuthJSON: Data("not json".utf8)) == nil)
     }
 
-    func testUnavailableWindowIsDroppedRatherThanShownEmpty() throws {
+    @Test func testUnavailableWindowIsDroppedRatherThanShownEmpty() throws {
         let usage = try decode("""
         {
           "usage": {
@@ -97,11 +97,11 @@ final class OpenCodeUsageTests: XCTestCase {
         }
         """).providerUsage
 
-        XCTAssertNil(usage.fiveHour)
-        XCTAssertEqual(usage.weekly?.usedPercent, 40)
+        #expect(usage.fiveHour == nil)
+        #expect(usage.weekly?.usedPercent == 40)
     }
 
-    func testRateLimitedRollingWindowIsShownAsExhausted() throws {
+    @Test func testRateLimitedRollingWindowIsShownAsExhausted() throws {
         let usage = try decode("""
         {
           "usage": {
@@ -116,33 +116,28 @@ final class OpenCodeUsageTests: XCTestCase {
         }
         """).providerUsage
 
-        XCTAssertEqual(usage.fiveHour?.usedPercent, 100)
-        XCTAssertTrue(usage.fiveHourReached)
-        XCTAssertTrue(usage.isBlocked)
-        XCTAssertEqual(MenuBarLabel.percentText(usage: usage), "")
+        #expect(usage.fiveHour?.usedPercent == 100)
+        #expect(usage.fiveHourReached)
+        #expect(usage.isBlocked)
+        #expect(MenuBarLabel.percentText(usage: usage) == "")
     }
 
-    func testKeyIsTrimmedSoTheAuthHeaderStaysWellFormed() throws {
-        XCTAssertEqual(
-            OpenCodeAuth.apiKey(fromAuthJSON: Data(#"{"opencode-go":{"key":"  sk-test-key\n"}}"#.utf8)),
-            "sk-test-key")
-        XCTAssertNil(OpenCodeAuth.apiKey(fromAuthJSON: Data(#"{"opencode-go":{"key":"   "}}"#.utf8)))
+    @Test func testKeyIsTrimmedSoTheAuthHeaderStaysWellFormed() throws {
+        #expect(OpenCodeAuth.apiKey(fromAuthJSON: Data(#"{"opencode-go":{"key":"  sk-test-key\n"}}"#.utf8)) == "sk-test-key")
+        #expect(OpenCodeAuth.apiKey(fromAuthJSON: Data(#"{"opencode-go":{"key":"   "}}"#.utf8)) == nil)
     }
 
-    func testAuthURLHonoursDataHomeOverride() throws {
-        XCTAssertEqual(
-            OpenCodeAuth.authURL(dataHome: "/tmp/xdg").path, "/tmp/xdg/opencode/auth.json")
-        XCTAssertEqual(
-            OpenCodeAuth.authURL(dataHome: "  ").path,
-            FileManager.default.homeDirectoryForCurrentUser
+    @Test func testAuthURLHonoursDataHomeOverride() throws {
+        #expect(OpenCodeAuth.authURL(dataHome: "/tmp/xdg").path == "/tmp/xdg/opencode/auth.json")
+        #expect(OpenCodeAuth.authURL(dataHome: "  ").path == FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".local/share/opencode/auth.json").path)
     }
 
-    func testLoginShellEnvRecoversAProfileVariable() throws {
+    @Test func testLoginShellEnvRecoversAProfileVariable() throws {
         LoginShellEnv.resetCacheForTesting()
-        XCTAssertNil(LoginShellEnv.value("RUNWAY_DEFINITELY_UNSET_VAR"))
-        XCTAssertEqual(LoginShellEnv.value("HOME")?.isEmpty, false)
-        XCTAssertNil(LoginShellEnv.value("BAD; rm -rf /"))
+        #expect(LoginShellEnv.value("RUNWAY_DEFINITELY_UNSET_VAR") == nil)
+        #expect(LoginShellEnv.value("HOME")?.isEmpty == false)
+        #expect(LoginShellEnv.value("BAD; rm -rf /") == nil)
     }
 
     private func decode(_ json: String) throws -> OpenCodeUsageAPI.Response {

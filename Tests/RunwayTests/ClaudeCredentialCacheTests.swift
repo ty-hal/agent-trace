@@ -1,21 +1,21 @@
 import Foundation
-import XCTest
+import Testing
 @testable import Runway
 
-final class ClaudeCredentialCacheTests: XCTestCase {
-    func testCredentialRejectionAllowsFallback() {
-        XCTAssertTrue(ClaudeProvider.allowsCredentialFallback(
+struct ClaudeCredentialCacheTests {
+    @Test func testCredentialRejectionAllowsFallback() {
+        #expect(ClaudeProvider.allowsCredentialFallback(
             after: ProviderError.tokenExpired(cli: "claude")))
     }
 
-    func testTransientFailureDoesNotAllowFallback() {
-        XCTAssertFalse(ClaudeProvider.allowsCredentialFallback(
+    @Test func testTransientFailureDoesNotAllowFallback() {
+        #expect(!ClaudeProvider.allowsCredentialFallback(
             after: ProviderError.message("Rate limited by Anthropic.")))
-        XCTAssertFalse(ClaudeProvider.allowsCredentialFallback(
+        #expect(!ClaudeProvider.allowsCredentialFallback(
             after: URLError(.notConnectedToInternet)))
     }
 
-    func testEmptyLookupIsNotCached() async {
+    @Test func testEmptyLookupIsNotCached() async {
         let cache = CredentialCache()
         let loads = LockedCounter()
 
@@ -23,7 +23,7 @@ final class ClaudeCredentialCacheTests: XCTestCase {
             loads.increment()
             return []
         }
-        XCTAssertTrue(empty.isEmpty)
+        #expect(empty.isEmpty)
 
         let signedIn = credential(token: "new-token")
         let refreshed = await cache.current {
@@ -31,11 +31,11 @@ final class ClaudeCredentialCacheTests: XCTestCase {
             return [signedIn]
         }
 
-        XCTAssertEqual(refreshed.map(\.accessToken), ["new-token"])
-        XCTAssertEqual(loads.value, 2)
+        #expect(refreshed.map(\.accessToken) == ["new-token"])
+        #expect(loads.value == 2)
     }
 
-    func testChangedSourceReloadsUnexpiredCache() async {
+    @Test func testChangedSourceReloadsUnexpiredCache() async {
         let cache = CredentialCache()
         let loads = LockedCounter()
         let oldAccount = credential(
@@ -56,12 +56,12 @@ final class ClaudeCredentialCacheTests: XCTestCase {
             return [newAccount]
         }
 
-        XCTAssertEqual(unchanged.map(\.accessToken), ["old-account"])
-        XCTAssertEqual(afterLogin.map(\.accessToken), ["new-account"])
-        XCTAssertEqual(loads.value, 2)
+        #expect(unchanged.map(\.accessToken) == ["old-account"])
+        #expect(afterLogin.map(\.accessToken) == ["new-account"])
+        #expect(loads.value == 2)
     }
 
-    func testExpiredOnlyLookupIsNotCached() async {
+    @Test func testExpiredOnlyLookupIsNotCached() async {
         let cache = CredentialCache()
         let loads = LockedCounter()
         let expired = credential(
@@ -78,11 +78,11 @@ final class ClaudeCredentialCacheTests: XCTestCase {
             return [rotated]
         }
 
-        XCTAssertEqual(refreshed.map(\.accessToken), ["rotated-token"])
-        XCTAssertEqual(loads.value, 2)
+        #expect(refreshed.map(\.accessToken) == ["rotated-token"])
+        #expect(loads.value == 2)
     }
 
-    func testExpiredCredentialDoesNotInvalidateUsableFallbackCache() async {
+    @Test func testExpiredCredentialDoesNotInvalidateUsableFallbackCache() async {
         let cache = CredentialCache()
         let primaryLoads = LockedCounter()
         let desktopLoads = LockedCounter()
@@ -111,17 +111,13 @@ final class ClaudeCredentialCacheTests: XCTestCase {
             return []
         }
 
-        XCTAssertEqual(
-            combined.map(\.accessToken),
-            ["stale-cli", "rejected-cli", "desktop-token"])
-        XCTAssertEqual(
-            cached.map(\.accessToken),
-            ["stale-cli", "rejected-cli", "desktop-token"])
-        XCTAssertEqual(primaryLoads.value, 1)
-        XCTAssertEqual(desktopLoads.value, 1)
+        #expect(combined.map(\.accessToken) == ["stale-cli", "rejected-cli", "desktop-token"])
+        #expect(cached.map(\.accessToken) == ["stale-cli", "rejected-cli", "desktop-token"])
+        #expect(primaryLoads.value == 1)
+        #expect(desktopLoads.value == 1)
     }
 
-    func testEmptyDesktopFallbackIsRetried() async {
+    @Test func testEmptyDesktopFallbackIsRetried() async {
         let cache = CredentialCache()
         let desktopLoads = LockedCounter()
         let rejectedCLI = credential(token: "rejected-cli")
@@ -141,11 +137,9 @@ final class ClaudeCredentialCacheTests: XCTestCase {
             return [desktop]
         }
 
-        XCTAssertEqual(first.map(\.accessToken), ["rejected-cli"])
-        XCTAssertEqual(
-            second.map(\.accessToken),
-            ["rejected-cli", "desktop-token"])
-        XCTAssertEqual(desktopLoads.value, 2)
+        #expect(first.map(\.accessToken) == ["rejected-cli"])
+        #expect(second.map(\.accessToken) == ["rejected-cli", "desktop-token"])
+        #expect(desktopLoads.value == 2)
     }
 
     private func credential(

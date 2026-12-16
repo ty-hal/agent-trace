@@ -1,9 +1,9 @@
 import Foundation
-import XCTest
+import Testing
 @testable import Runway
 
-final class ClaudeUsageTests: XCTestCase {
-    func testFableScopedWeeklyLimitIsShownSeparately() throws {
+struct ClaudeUsageTests {
+    @Test func testFableScopedWeeklyLimitIsShownSeparately() throws {
         let usage = try decode("""
         {
           "five_hour": { "utilization": 19.0, "resets_at": "2026-11-24T02:50:00.108343+00:00" },
@@ -17,16 +17,14 @@ final class ClaudeUsageTests: XCTestCase {
         }
         """).providerUsage(planLabel: "Max")
 
-        XCTAssertEqual(usage.fiveHour?.usedPercent, 19)
-        XCTAssertEqual(usage.weekly?.usedPercent, 63)
-        XCTAssertEqual(usage.modelWeekly.map(\.title), ["Fable weekly"])
-        XCTAssertEqual(usage.modelWeekly.first?.window.usedPercent, 89)
-        XCTAssertEqual(
-            usage.modelWeekly.first?.window.resetsAt,
-            ISO8601Timestamp.date(from: "2026-11-24T05:00:00.108591+00:00"))
+        #expect(usage.fiveHour?.usedPercent == 19)
+        #expect(usage.weekly?.usedPercent == 63)
+        #expect(usage.modelWeekly.map(\.title) == ["Fable weekly"])
+        #expect(usage.modelWeekly.first?.window.usedPercent == 89)
+        #expect(usage.modelWeekly.first?.window.resetsAt == ISO8601Timestamp.date(from: "2026-11-24T05:00:00.108591+00:00"))
     }
 
-    func testPlanWithoutFableLimitShowsNoExtraBar() throws {
+    @Test func testPlanWithoutFableLimitShowsNoExtraBar() throws {
         let usage = try decode("""
         {
           "five_hour": { "utilization": 5.0, "resets_at": null },
@@ -35,11 +33,11 @@ final class ClaudeUsageTests: XCTestCase {
         }
         """).providerUsage(planLabel: "Pro")
 
-        XCTAssertTrue(usage.modelWeekly.isEmpty)
-        XCTAssertEqual(usage.weekly?.usedPercent, 10)
+        #expect(usage.modelWeekly.isEmpty)
+        #expect(usage.weekly?.usedPercent == 10)
     }
 
-    func testFableLimitReachedDoesNotBlockClaude() throws {
+    @Test func testFableLimitReachedDoesNotBlockClaude() throws {
         let usage = try decode("""
         {
           "five_hour": { "utilization": 5.0 },
@@ -48,21 +46,21 @@ final class ClaudeUsageTests: XCTestCase {
         }
         """).providerUsage(planLabel: nil)
 
-        XCTAssertEqual(usage.modelWeekly.first?.window.usedPercent, 100)
-        XCTAssertFalse(usage.isBlocked)
+        #expect(usage.modelWeekly.first?.window.usedPercent == 100)
+        #expect(!usage.isBlocked)
     }
 
-    func testMalformedLimitsKeepsMainWindows() throws {
+    @Test func testMalformedLimitsKeepsMainWindows() throws {
         let usage = try decode("""
         { "five_hour": { "utilization": 7.0 }, "seven_day": { "utilization": 8.0 }, "limits": { "unexpected": true } }
         """).providerUsage(planLabel: nil)
 
-        XCTAssertEqual(usage.fiveHour?.usedPercent, 7)
-        XCTAssertEqual(usage.weekly?.usedPercent, 8)
-        XCTAssertTrue(usage.modelWeekly.isEmpty)
+        #expect(usage.fiveHour?.usedPercent == 7)
+        #expect(usage.weekly?.usedPercent == 8)
+        #expect(usage.modelWeekly.isEmpty)
     }
 
-    func testOneMalformedLimitDoesNotHideFableBar() throws {
+    @Test func testOneMalformedLimitDoesNotHideFableBar() throws {
         let usage = try decode("""
         {
           "five_hour": { "utilization": 1.0 },
@@ -74,7 +72,7 @@ final class ClaudeUsageTests: XCTestCase {
         }
         """).providerUsage(planLabel: nil)
 
-        XCTAssertEqual(usage.modelWeekly.map(\.title), ["Fable weekly"])
+        #expect(usage.modelWeekly.map(\.title) == ["Fable weekly"])
     }
 
     private func decode(_ json: String) throws -> ClaudeUsageAPI.Response {

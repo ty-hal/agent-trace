@@ -1,9 +1,13 @@
 # Tasks
 
+- [x] Package Graphite 08 (AI Quota) and verify the signed release icon.
+- [x] Design and verify six Graphite app icon options.
+- [x] Render six LLM usage concepts and review at 16px and 32px.
 - [x] Add Antigravity quota support through the Google CLI.
+- [x] Show Codex banked reset count and available-credit expiry dates.
 - [x] Verify all four quota buckets with fixture data and a live CLI call. Build, sign, and launch the app.
 - [ ] Verify the popover visually when graphical capture is available.
-- [ ] Run the full suite with a toolchain that includes XCTest.
+- [x] Migrate all 37 tests to Swift Testing with Command Line Tools. 36 passed, live CLI check skipped by default.
 
 ## Build notes
 

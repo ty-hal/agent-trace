@@ -16,10 +16,38 @@ struct CodexProvider: UsageProvider {
     }
 
     private static func fetch(with creds: CodexAuth.Credentials) async throws -> ProviderUsage {
-        let usage = try await CodexUsageAPI.fetch(
+        let response = try await CodexUsageAPI.fetch(
             accessToken: creds.accessToken,
             accountId: creds.accountId)
-        return usage.providerUsage
+        var usage = response.providerUsage
+        let summaryCount = usage.resetCredits?.availableCount
+        if summaryCount == 0 {
+            await CodexResetCreditsCache.shared.clear()
+            return usage
+        }
+        if let cached = await CodexResetCreditsCache.shared.validEntry(
+            accountId: creds.accountId,
+            expectedCount: summaryCount)
+        {
+            usage.resetCredits = cached
+            return usage
+        }
+        guard await !CodexResetCreditsCache.shared.isBackedOff() else {
+            return usage
+        }
+        do {
+            let credits = try await CodexResetCreditsAPI.fetch(
+                accessToken: creds.accessToken,
+                accountId: creds.accountId,
+                fallbackCount: summaryCount)
+            await CodexResetCreditsCache.shared.store(credits, accountId: creds.accountId)
+            usage.resetCredits = credits
+        } catch let CodexResetCreditsAPI.FetchError.backoff(seconds) {
+            await CodexResetCreditsCache.shared.setBackoff(seconds: seconds)
+        } catch {
+            // Reset-credit details are supplemental; quota data remains useful if this endpoint fails.
+        }
+        return usage
     }
 }
 
@@ -69,7 +97,7 @@ enum CodexAuth {
             "scope": "openid profile email",
         ])
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkClient.session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { throw ProviderError.tokenExpired(cli: "codex") }
@@ -120,10 +148,12 @@ enum CodexUsageAPI {
     struct Response: Decodable {
         let planType: String?
         let rateLimit: RateLimit?
+        let resetCredits: ResetCredits?
 
         enum CodingKeys: String, CodingKey {
             case planType = "plan_type"
             case rateLimit = "rate_limit"
+            case resetCredits = "rate_limit_reset_credits"
         }
 
         var providerUsage: ProviderUsage {
@@ -143,10 +173,22 @@ enum CodexUsageAPI {
                 weekly = secondary?.usageWindow
             }
 
-            return ProviderUsage(
+            var usage = ProviderUsage(
                 fiveHour: fiveHour,
                 weekly: weekly,
                 planLabel: planType?.capitalized)
+            if let count = resetCredits?.availableCount, count >= 0 {
+                usage.resetCredits = UsageResetCredits(availableCount: count, expirations: [])
+            }
+            return usage
+        }
+
+        struct ResetCredits: Decodable {
+            let availableCount: Int?
+
+            enum CodingKeys: String, CodingKey {
+                case availableCount = "available_count"
+            }
         }
 
         struct RateLimit: Decodable {
@@ -203,15 +245,167 @@ enum CodexUsageAPI {
             request.setValue(accountId, forHTTPHeaderField: "ChatGPT-Account-Id")
         }
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkClient.session.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         switch code {
         case 200...299:
-            return try JSONDecoder().decode(Response.self, from: data)
+            return try NetworkClient.decoder.decode(Response.self, from: data)
         case 401, 403:
             throw ProviderError.tokenExpired(cli: "codex")
         default:
             throw ProviderError.message("Codex usage error: HTTP \(code)")
+        }
+    }
+}
+
+// MARK: - Read-only banked reset inventory
+
+actor CodexResetCreditsCache {
+    static let shared = CodexResetCreditsCache()
+    private static let ttl: TimeInterval = 15 * 60
+
+    private struct Entry {
+        let accountId: String?
+        let value: UsageResetCredits
+        let fetchedAt: Date
+    }
+
+    private var entry: Entry?
+    private var backoffUntil: Date?
+
+    func validEntry(accountId: String?, expectedCount: Int?, now: Date = Date()) -> UsageResetCredits? {
+        guard let entry,
+              entry.accountId == accountId,
+              now.timeIntervalSince(entry.fetchedAt) < Self.ttl
+        else { return nil }
+        if let expectedCount, entry.value.availableCount != expectedCount {
+            return nil
+        }
+        let hasExpired = entry.value.expirations.contains { expiration in
+            if let expiration { return expiration <= now }
+            return false
+        }
+        return hasExpired ? nil : entry.value
+    }
+
+    func store(_ credits: UsageResetCredits, accountId: String?, now: Date = Date()) {
+        entry = Entry(accountId: accountId, value: credits, fetchedAt: now)
+        backoffUntil = nil
+    }
+
+    func clear() {
+        entry = nil
+    }
+
+    func isBackedOff(now: Date = Date()) -> Bool {
+        guard let backoffUntil else { return false }
+        return now < backoffUntil
+    }
+
+    func setBackoff(seconds: TimeInterval, now: Date = Date()) {
+        backoffUntil = now.addingTimeInterval(seconds)
+    }
+}
+
+enum CodexResetCreditsAPI {
+    private static let url = URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")!
+
+    enum FetchError: Error {
+        case backoff(TimeInterval)
+    }
+
+    static func fetch(accessToken: String, accountId: String?, fallbackCount: Int?) async throws -> UsageResetCredits {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("Codex Desktop", forHTTPHeaderField: "originator")
+        request.setValue("CODEX", forHTTPHeaderField: "OAI-Product-Sku")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let accountId, !accountId.isEmpty {
+            request.setValue(accountId, forHTTPHeaderField: "ChatGPT-Account-Id")
+        }
+
+        let (data, response) = try await NetworkClient.session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw ProviderError.message("Codex reset-credit details are unavailable.")
+        }
+        switch http.statusCode {
+        case 200..<300:
+            break
+        case 429:
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init) ?? 300
+            throw FetchError.backoff(min(max(retryAfter, 60), 3600))
+        case 403, 404:
+            throw FetchError.backoff(15 * 60)
+        default:
+            throw ProviderError.message("Codex reset-credit details are unavailable.")
+        }
+        let result = try NetworkClient.decoder.decode(Response.self, from: data)
+        let availableCredits = (result.credits ?? []).filter {
+            $0.status?.caseInsensitiveCompare("available") == .orderedSame
+        }
+        let count = result.availableCount ?? (result.credits == nil ? fallbackCount : availableCredits.count) ?? 0
+        guard count >= 0 else {
+            throw ProviderError.message("Codex returned an invalid reset-credit count.")
+        }
+        return UsageResetCredits(
+            availableCount: count,
+            expirations: availableCredits.map { $0.expiresAt?.date })
+    }
+
+    private struct Response: Decodable {
+        let availableCount: Int?
+        let credits: [Credit]?
+
+        enum CodingKeys: String, CodingKey {
+            case availableCount
+            case availableCountSnakeCase = "available_count"
+            case credits
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            availableCount = try container.decodeIfPresent(Int.self, forKey: .availableCount)
+                ?? container.decodeIfPresent(Int.self, forKey: .availableCountSnakeCase)
+            credits = try container.decodeIfPresent([Credit].self, forKey: .credits)
+        }
+    }
+
+    private struct Credit: Decodable {
+        let status: String?
+        let expiresAt: Timestamp?
+
+        enum CodingKeys: String, CodingKey {
+            case status
+            case expiresAt
+            case expiresAtSnakeCase = "expires_at"
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            status = try container.decodeIfPresent(String.self, forKey: .status)
+            expiresAt = try container.decodeIfPresent(Timestamp.self, forKey: .expiresAt)
+                ?? container.decodeIfPresent(Timestamp.self, forKey: .expiresAtSnakeCase)
+        }
+    }
+
+    private struct Timestamp: Decodable {
+        let date: Date?
+
+        init(from decoder: Decoder) throws {
+            let value = try decoder.singleValueContainer()
+            if let seconds = try? value.decode(Double.self) {
+                date = Date(timeIntervalSince1970: seconds)
+            } else if let string = try? value.decode(String.self) {
+                if let seconds = Double(string) {
+                    date = Date(timeIntervalSince1970: seconds)
+                } else {
+                    date = ISO8601Timestamp.date(from: string)
+                }
+            } else {
+                date = nil
+            }
         }
     }
 }

@@ -7,20 +7,20 @@ Runway is a minimal macOS menu-bar app showing **5-hour**, **weekly**, and (wher
 ```bash
 make start / make install / make capture   # build+launch, install to ~/Applications, render UI PNGs to artifacts/latest/
 swift build                        # debug build (fast compile check)
-swift test                         # credential/cache regression tests
+make test                          # credential/cache regression tests
 swift run                          # run unbundled for dev (shows in Dock; resource bundle found beside the executable)
 ./Scripts/build-app.sh release     # build the real menu-bar app -> build/Runway.app (ad-hoc signed)
 open build/Runway.app          # launch it
-./Scripts/make-icon.sh             # regenerate Assets/AppIcon.icns from the gauge.with.needle SF Symbol
+./Scripts/make-icon.sh             # regenerate Assets/AppIcon.icns from the Graphite AI Quota PNG
 ```
 
-There is no linter configured. Run `swift test`, then verify app-facing changes by
+There is no linter configured. Run `make test`, then verify app-facing changes by
 building the bundle and observing it in the menu bar. Open the popover with a real
 mouse click (a CGEvent posted at the item's position, from System Events' `position`
 of `menu bar item 1 of menu bar 2`); System Events' `click`/`AXPress` don't open a
 `MenuBarExtra` window. Capture with `screencapture -R` around the item, or run `make capture` for an off-screen render of the popover, menu-bar label and settings (no Screen Recording permission needed).
 
-The menu-bar label is one template image of provider logo + percent (`MenuBarLabel`). `swift test` needs XCTest (full Xcode); Command Line Tools alone can't run it.
+The menu-bar label is one template image of provider logo + percent (`MenuBarLabel`). `make test` uses Swift Testing with the active toolchain’s macro plugin path. Command Line Tools are sufficient.
 
 ## Architecture
 
