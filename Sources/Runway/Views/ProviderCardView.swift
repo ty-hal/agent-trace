@@ -1,64 +1,182 @@
-import SwiftUI
+import AppKit
 
-struct ProviderCardView: View {
-    let provider: any UsageProvider
-    let state: ProviderState
-    var showResetCountdown = true
+final class ProviderCardView: NSView {
+    init(provider: any UsageProvider, state: ProviderState, showResetCountdown: Bool = true) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
 
-    var body: some View {
-        GroupBox {
-            switch state {
-            case .loading:
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading…").foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .font(.callout)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 2)
+        // Header row: logo + provider name + optional plan label
+        let logoView = NSImageView(image: Logo.nsImage(provider.logoResource, pointSize: 14))
+        logoView.contentTintColor = .labelColor
+        logoView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            logoView.widthAnchor.constraint(equalToConstant: 14),
+            logoView.heightAnchor.constraint(equalToConstant: 14),
+        ])
 
-            case let .loaded(usage):
-                VStack(spacing: 10) {
-                    UsageBarView(title: usage.windowLabelPrefix + "5-hour", window: usage.fiveHour, showResetCountdown: showResetCountdown)
-                    UsageBarView(title: usage.windowLabelPrefix + "Weekly", window: usage.weekly, showResetCountdown: showResetCountdown, resetStyle: .weekday)
-                    ForEach(Array(usage.modelFiveHour.enumerated()), id: \.offset) { _, scoped in
-                        UsageBarView(title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown)
-                    }
-                    ForEach(Array(usage.modelWeekly.enumerated()), id: \.offset) { _, scoped in
-                        UsageBarView(title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown, resetStyle: .weekday)
-                    }
-                    if let monthly = usage.monthly {
-                        UsageBarView(title: "Monthly", window: monthly, showResetCountdown: showResetCountdown, resetStyle: .date)
-                    }
-                }
-                .padding(.top, 2)
+        let nameLabel = NSTextField(labelWithString: provider.displayName)
+        nameLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        nameLabel.textColor = .labelColor
+        nameLabel.lineBreakMode = .byTruncatingTail
 
-            case let .failed(message):
-                Label(message, systemImage: "exclamationmark.triangle")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 2)
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Logo.image(provider.logoResource)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 14, height: 14)
-                    .foregroundStyle(.primary)
-                Text(provider.displayName)
-                    .font(.headline)
-                Spacer(minLength: 8)
-                if case let .loaded(usage) = state, let plan = usage.planLabel {
-                    Text(plan)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .lineLimit(1)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        var headerViews: [NSView] = [logoView, nameLabel, spacer]
+        if case let .loaded(usage) = state, let plan = usage.planLabel {
+            let planLabel = NSTextField(labelWithString: plan)
+            planLabel.font = .systemFont(ofSize: 12)
+            planLabel.textColor = .secondaryLabelColor
+            planLabel.setContentHuggingPriority(.required, for: .horizontal)
+            headerViews.append(planLabel)
         }
+
+        let header = NSStackView(views: headerViews)
+        header.orientation = .horizontal
+        header.alignment = .centerY
+        header.spacing = 6
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        // Native NSBox card
+        let box = NSBox()
+        box.boxType = .primary
+        box.titlePosition = .noTitle
+        box.contentViewMargins = NSSize(width: 10, height: 10)
+        box.translatesAutoresizingMaskIntoConstraints = false
+
+        let content = makeContentView(state: state, showResetCountdown: showResetCountdown)
+        if let boxContent = box.contentView {
+            boxContent.addSubview(content)
+            NSLayoutConstraint.activate([
+                content.topAnchor.constraint(equalTo: boxContent.topAnchor),
+                content.leadingAnchor.constraint(equalTo: boxContent.leadingAnchor),
+                content.trailingAnchor.constraint(equalTo: boxContent.trailingAnchor),
+                content.bottomAnchor.constraint(equalTo: boxContent.bottomAnchor),
+            ])
+        }
+
+        let outer = NSStackView(views: [header, box])
+        outer.orientation = .vertical
+        outer.alignment = .leading
+        outer.spacing = 6
+        outer.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(outer)
+
+        NSLayoutConstraint.activate([
+            outer.topAnchor.constraint(equalTo: topAnchor),
+            outer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            outer.trailingAnchor.constraint(equalTo: trailingAnchor),
+            outer.bottomAnchor.constraint(equalTo: bottomAnchor),
+            header.widthAnchor.constraint(equalTo: outer.widthAnchor),
+            box.widthAnchor.constraint(equalTo: outer.widthAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func makeContentView(state: ProviderState, showResetCountdown: Bool) -> NSView {
+        let container = NSView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+
+        switch state {
+        case .loading:
+            let spinner = NSProgressIndicator()
+            spinner.style = .spinning
+            spinner.controlSize = .small
+            spinner.startAnimation(nil)
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+
+            let label = NSTextField(labelWithString: "Loading…")
+            label.font = .systemFont(ofSize: 12)
+            label.textColor = .secondaryLabelColor
+
+            let row = NSStackView(views: [spinner, label])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 6
+            row.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(row)
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+                row.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                row.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor),
+                row.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+
+        case let .loaded(usage):
+            var bars: [NSView] = [
+                UsageBarView(title: usage.windowLabelPrefix + "5-hour", window: usage.fiveHour, showResetCountdown: showResetCountdown),
+                UsageBarView(title: usage.windowLabelPrefix + "Weekly", window: usage.weekly, showResetCountdown: showResetCountdown, resetStyle: .weekday),
+            ]
+            for scoped in usage.modelFiveHour {
+                bars.append(UsageBarView(title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown))
+            }
+            for scoped in usage.modelWeekly {
+                bars.append(UsageBarView(title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown, resetStyle: .weekday))
+            }
+            if let monthly = usage.monthly {
+                bars.append(UsageBarView(title: "Monthly", window: monthly, showResetCountdown: showResetCountdown, resetStyle: .date))
+            }
+            if let resetCredits = usage.resetCredits {
+                let count = resetCredits.availableCount
+                let noun = count == 1 ? "reset" : "resets"
+                var summary = "\(count) \(noun) available"
+                if count > 0, !resetCredits.expirations.isEmpty {
+                    let dates = resetCredits.expirations.map { expiration in
+                        expiration?.formatted(date: .abbreviated, time: .shortened) ?? "no expiry"
+                    }
+                    summary += " · expires " + dates.joined(separator: ", ")
+                }
+                let label = NSTextField(wrappingLabelWithString: summary)
+                label.font = .systemFont(ofSize: 11)
+                label.textColor = .secondaryLabelColor
+                bars.append(label)
+            }
+
+            let stack = NSStackView(views: bars)
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 10
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(stack)
+            NSLayoutConstraint.activate([
+                stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+                stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+            for bar in bars {
+                bar.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+
+        case let .failed(message):
+            let icon = NSImageView()
+            if let sym = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil) {
+                icon.image = sym
+            }
+            icon.contentTintColor = .secondaryLabelColor
+            icon.translatesAutoresizingMaskIntoConstraints = false
+
+            let label = NSTextField(wrappingLabelWithString: message)
+            label.font = .systemFont(ofSize: 12)
+            label.textColor = .secondaryLabelColor
+            label.translatesAutoresizingMaskIntoConstraints = false
+
+            let row = NSStackView(views: [icon, label])
+            row.orientation = .horizontal
+            row.alignment = .top
+            row.spacing = 6
+            row.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(row)
+            NSLayoutConstraint.activate([
+                row.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+                row.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+                row.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            ])
+        }
+
+        return container
     }
 }

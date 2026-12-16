@@ -370,11 +370,11 @@ enum ClaudeUsageAPI {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkClient.session.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         switch code {
         case 200:
-            return try JSONDecoder().decode(Response.self, from: data)
+            return try NetworkClient.decoder.decode(Response.self, from: data)
         case 401:
             throw ProviderError.tokenExpired(cli: "claude")
         case 429:

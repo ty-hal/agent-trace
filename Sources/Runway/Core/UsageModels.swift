@@ -13,6 +13,11 @@ struct ScopedUsageWindow: Equatable, Sendable {
     let window: UsageWindow
 }
 
+struct UsageResetCredits: Equatable, Sendable {
+    let availableCount: Int
+    let expirations: [Date?]
+}
+
 struct ProviderUsage: Equatable, Sendable {
     var fiveHour: UsageWindow?
     var weekly: UsageWindow?
@@ -20,6 +25,7 @@ struct ProviderUsage: Equatable, Sendable {
     /// Only blocks that model, so it is not part of `isBlocked`.
     var modelWeekly: [ScopedUsageWindow] = []
     var planLabel: String?
+    var resetCredits: UsageResetCredits?
     var windowLabelPrefix = ""
     var modelFiveHour: [ScopedUsageWindow] = []
 

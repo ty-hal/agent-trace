@@ -68,6 +68,7 @@ A notarized, stapled build straight from [Releases](https://github.com/saadjs/Ru
 ```bash
 make start     # builds build/Runway.app (ad-hoc signed) and launches it
 make install   # copies it to ~/Applications and relaunches (use this for Launch at login)
+make test      # runs Swift Testing with Command Line Tools
 make capture   # renders popover/menubar/settings PNGs to artifacts/latest/
 ```
 

@@ -1,9 +1,9 @@
 import Foundation
-import XCTest
+import Testing
 @testable import Runway
 
-final class AntigravityUsageTests: XCTestCase {
-    func testMapsBothQuotaGroupsByBucketID() throws {
+struct AntigravityUsageTests {
+    @Test func testMapsBothQuotaGroupsByBucketID() throws {
         let usage = try AntigravityProvider.parseUsage(Data("""
         {"status":"SUCCESS","command":{"data":{"groups":[
           {"buckets":[
@@ -17,24 +17,24 @@ final class AntigravityUsageTests: XCTestCase {
         ]}}}
         """.utf8))
 
-        XCTAssertEqual(usage.fiveHour?.usedPercent, 25)
-        XCTAssertEqual(usage.weekly?.usedPercent, 75)
-        XCTAssertEqual(usage.weekly?.resetsAt, Date(timeIntervalSince1970: 1797521896))
-        XCTAssertEqual(usage.modelFiveHour.first?.window.usedPercent, 50)
-        XCTAssertEqual(usage.modelWeekly.first?.window.usedPercent, 0)
-        XCTAssertNil(usage.modelWeekly.first?.window.resetsAt)
+        #expect(usage.fiveHour?.usedPercent == 25)
+        #expect(usage.weekly?.usedPercent == 75)
+        #expect(usage.weekly?.resetsAt == Date(timeIntervalSince1970: 1797521896))
+        #expect(usage.modelFiveHour.first?.window.usedPercent == 50)
+        #expect(usage.modelWeekly.first?.window.usedPercent == 0)
+        #expect(usage.modelWeekly.first?.window.resetsAt == nil)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["RUNWAY_TEST_AGY"] == "1"))
     func testLiveCLI() async throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["RUNWAY_TEST_AGY"] == "1")
         let usage = try await AntigravityProvider().fetchUsage()
-        XCTAssertNotNil(usage.fiveHour)
-        XCTAssertNotNil(usage.weekly)
-        XCTAssertEqual(usage.modelFiveHour.count, 1)
-        XCTAssertEqual(usage.modelWeekly.count, 1)
+        #expect(usage.fiveHour != nil)
+        #expect(usage.weekly != nil)
+        #expect(usage.modelFiveHour.count == 1)
+        #expect(usage.modelWeekly.count == 1)
     }
 
-    func testDoesNotTreatFailedCommandAsQuotaData() {
-        XCTAssertThrowsError(try AntigravityProvider.parseUsage(Data(#"{"status":"ERROR"}"#.utf8)))
+    @Test func testDoesNotTreatFailedCommandAsQuotaData() {
+        #expect(throws: (any Error).self) { try AntigravityProvider.parseUsage(Data(#"{"status":"ERROR"}"#.utf8)) }
     }
 }

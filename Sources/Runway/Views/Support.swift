@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 enum Logo {
     /// Not `Bundle.module`: its accessor only checks the app root and `fatalError`s in a packaged app.
@@ -12,18 +11,16 @@ enum Logo {
         return candidates.lazy.compactMap(Bundle.init(url:)).first
     }()
 
-    @MainActor private static var loaded: [String: Image] = [:]
     @MainActor private static var loadedNS: [String: NSImage] = [:]
 
+    /// Loads and rasterizes a provider logo once at 2x scale into a lightweight template bitmap.
     @MainActor static func nsImage(_ name: String, pointSize: CGFloat = 13) -> NSImage {
         let key = "\(name)@\(Int(pointSize))"
         if let cached = loadedNS[key] { return cached }
         let image: NSImage
         if let url = resources?.url(forResource: name, withExtension: "pdf"),
            let pdf = NSImage(contentsOf: url) {
-            pdf.isTemplate = true
-            pdf.size = NSSize(width: pointSize, height: pointSize)
-            image = pdf
+            image = rasterizeTemplate(pdf, pointSize: pointSize)
         } else {
             let symbolName = name == "antigravity" ? "sparkles" : "app.dashed"
             let config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .medium)
@@ -36,11 +33,40 @@ enum Logo {
         return image
     }
 
-    @MainActor static func image(_ name: String) -> Image {
-        if let image = loaded[name] { return image }
-        let image = Image(nsImage: nsImage(name, pointSize: 14))
-        loaded[name] = image
-        return image
+    private static func rasterizeTemplate(_ source: NSImage, pointSize: CGFloat) -> NSImage {
+        let scale: CGFloat = 2
+        let px = Int(ceil(pointSize * scale))
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: px,
+            pixelsHigh: px,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            source.isTemplate = true
+            source.size = NSSize(width: pointSize, height: pointSize)
+            return source
+        }
+        rep.size = NSSize(width: pointSize, height: pointSize)
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.imageInterpolation = .high
+            source.draw(in: NSRect(x: 0, y: 0, width: pointSize, height: pointSize),
+                        from: .zero,
+                        operation: .sourceOver,
+                        fraction: 1.0)
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        let out = NSImage(size: NSSize(width: pointSize, height: pointSize))
+        out.addRepresentation(rep)
+        out.isTemplate = true
+        return out
     }
 }
 

@@ -3,6 +3,10 @@
 SDKROOT ?= $(shell xcrun --sdk macosx26.5 --show-sdk-path 2>/dev/null)
 export SDKROOT
 
+# shortcut: supply the active toolchain plugin path until CLT fixes TestingMacros discovery.
+SWIFT_TEST_PLUGIN_PATH := $(shell dirname "$$(xcrun --find swiftc)")/../lib/swift/host/plugins/testing
+SWIFT_TEST_FLAGS := -Xswiftc -plugin-path -Xswiftc "$(SWIFT_TEST_PLUGIN_PATH)"
+
 APP := build/Runway.app
 APP_INSTALL_DIR ?= $(HOME)/Applications
 
@@ -17,7 +21,7 @@ help:
 	  '  make setup    Check the Swift toolchain' \
 	  '  make build    Build build/Runway.app' \
 	  '  make start    Build and launch build/Runway.app' \
-	  '  make test     Run unit tests (needs XCTest: full Xcode)' \
+	  '  make test     Run Swift Testing with Command Line Tools' \
 	  '  make check    Release build + unit tests' \
 	  '  make capture  Render popover/menubar/settings PNGs to artifacts/latest/' \
 	  '  make install  Install to ~/Applications and relaunch'
@@ -33,7 +37,7 @@ start: build
 	open $(APP)
 
 test:
-	swift test
+	swift test --disable-xctest $(SWIFT_TEST_FLAGS)
 
 check: build test
 

@@ -92,11 +92,11 @@ enum OpenCodeUsageAPI {
         request.setValue("Runway", forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await NetworkClient.session.data(for: request)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         switch code {
         case 200...299:
-            return try JSONDecoder().decode(Response.self, from: data)
+            return try NetworkClient.decoder.decode(Response.self, from: data)
         case 401, 403:
             throw ProviderError.notSignedIn(cli: "opencode auth login")
         case 429:

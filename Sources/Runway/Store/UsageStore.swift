@@ -1,20 +1,22 @@
-import Combine
+import AppKit
 import Foundation
-import SwiftUI
 
 @MainActor
-final class UsageStore: ObservableObject {
+final class UsageStore {
     static let shared = UsageStore()
 
-    @Published private(set) var states: [String: ProviderState] = [:]
-    @Published private(set) var lastUpdated: Date?
-    @Published private(set) var isRefreshing = false
+    static let didChangeNotification = Notification.Name("RunwayUsageStoreDidChange")
+
+    private(set) var states: [String: ProviderState] = [:]
+    private(set) var lastUpdated: Date?
+    private(set) var isRefreshing = false
 
     let providers = ProviderRegistry.all
 
-    private var timer: Timer?
-    private var cancellables: Set<AnyCancellable> = []
+    private var timer: DispatchSourceTimer?
+    private var isPausedForSleep = false
     private let minimumRefreshInterval: TimeInterval = 30
+    private var observers: [NSObjectProtocol] = []
 
     init() {
         for provider in providers { states[provider.id] = .loading }
@@ -30,26 +32,74 @@ final class UsageStore: ObservableObject {
     func start() {
         Task { await refresh() }
         scheduleTimer(minutes: AppSettings.shared.refreshIntervalMinutes)
-        // `@Published` emits in `willSet`, so use the delivered value, not the stale property.
-        AppSettings.shared.$refreshIntervalMinutes
-            .dropFirst()
-            .sink { [weak self] minutes in self?.scheduleTimer(minutes: minutes) }
-            .store(in: &cancellables)
-        AppSettings.shared.$hiddenProviderIDs
-            .dropFirst()
-            .sink { [weak self] _ in
-                Task { await self?.refresh(force: true) }
+
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: AppSettings.refreshIntervalChangedNotification,
+            object: AppSettings.shared,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.scheduleTimer(minutes: AppSettings.shared.refreshIntervalMinutes)
             }
-            .store(in: &cancellables)
+        })
+        observers.append(center.addObserver(
+            forName: AppSettings.hiddenProvidersChangedNotification,
+            object: AppSettings.shared,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                await self?.refresh(force: true)
+            }
+        })
+
+        // Pause background polling while the display or system is asleep to eliminate idle wakeups.
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+            observers.append(workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.pauseForSleep()
+                }
+            })
+        }
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            observers.append(workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.resumeFromSleep()
+                }
+            })
+        }
+    }
+
+    private func pauseForSleep() {
+        guard !isPausedForSleep else { return }
+        isPausedForSleep = true
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func resumeFromSleep() {
+        guard isPausedForSleep else { return }
+        isPausedForSleep = false
+        scheduleTimer(minutes: AppSettings.shared.refreshIntervalMinutes)
+        Task { await refresh() }
     }
 
     private func scheduleTimer(minutes: Int) {
-        timer?.invalidate()
+        timer?.cancel()
+        timer = nil
+        guard !isPausedForSleep else { return }
         let interval = TimeInterval(minutes * 60)
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
-            Task { await self?.refresh() }
+        let source = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        let leewaySeconds = max(5, Int(interval * 0.20))
+        source.schedule(deadline: .now() + interval, repeating: interval, leeway: .seconds(leewaySeconds))
+        source.setEventHandler { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.refresh()
+            }
         }
-        timer?.tolerance = interval * 0.15
+        source.resume()
+        timer = source
     }
 
     /// Non-forced refreshes are throttled to stay under Anthropic's rate limit.
@@ -61,10 +111,15 @@ final class UsageStore: ObservableObject {
         let activeProviders = providers.filter { AppSettings.shared.isVisible($0) }
         guard !activeProviders.isEmpty else {
             lastUpdated = Date()
+            notifyChanged()
             return
         }
         isRefreshing = true
-        defer { isRefreshing = false }
+        notifyChanged()
+        defer {
+            isRefreshing = false
+            notifyChanged()
+        }
 
         await withTaskGroup(of: (String, ProviderState).self) { group in
             for provider in activeProviders {
@@ -87,5 +142,9 @@ final class UsageStore: ObservableObject {
 
     func state(for provider: any UsageProvider) -> ProviderState {
         states[provider.id] ?? .loading
+    }
+
+    private func notifyChanged() {
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
     }
 }

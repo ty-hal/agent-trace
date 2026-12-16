@@ -20,38 +20,40 @@ struct AntigravityProvider: UsageProvider {
             throw ProviderError.message("Install the agy CLI in ~/.local/bin to see Antigravity quotas.")
         }
 
-        // A file lets the subprocess finish independently of how much it writes to stdout.
-        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try files.createDirectory(at: directory, withIntermediateDirectories: false,
-                                  attributes: [.posixPermissions: 0o700])
-        defer { try? files.removeItem(at: directory) }
-        let output = directory.appendingPathComponent("usage.json")
-        try Data().write(to: output)
-        let handle = try FileHandle(forWritingTo: output)
-        defer { try? handle.close() }
-
+        let stdout = Pipe()
         let process = Process()
         process.executableURL = executable
         process.arguments = ["usage", "--json"]
-        process.currentDirectoryURL = directory
         process.standardInput = FileHandle.nullDevice
-        process.standardOutput = handle
+        process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
+
+        final class DataBox: @unchecked Sendable { var data = Data() }
+        let box = DataBox()
+        let drained = DispatchSemaphore(value: 0)
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
         try process.run()
+
+        // Drain stdout concurrently so large output never deadlocks the pipe buffer.
+        DispatchQueue.global(qos: .utility).async {
+            box.data = stdout.fileHandleForReading.readDataToEndOfFile()
+            drained.signal()
+        }
+
         guard finished.wait(timeout: .now() + 15) == .success else {
             if process.isRunning { process.terminate() }
             throw ProviderError.message("Antigravity usage request timed out.")
         }
+        _ = drained.wait(timeout: .now() + 2)
         guard process.terminationStatus == 0 else {
             throw ProviderError.message("Could not read Antigravity quotas. Check agy usage in Terminal.")
         }
-        return try parseUsage(Data(contentsOf: output))
+        return try parseUsage(box.data)
     }
 
     static func parseUsage(_ data: Data) throws -> ProviderUsage {
-        guard let result = try? JSONDecoder().decode(UsageResponse.self, from: data),
+        guard let result = try? NetworkClient.decoder.decode(UsageResponse.self, from: data),
               result.status == "SUCCESS", let groups = result.command?.data.groups else {
             throw ProviderError.message("Could not read Antigravity quotas. Check agy usage in Terminal.")
         }

@@ -24,6 +24,9 @@ BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Runway"
+if [ "$CONFIG" = "release" ]; then
+    strip -x "$APP/Contents/MacOS/Runway"
+fi
 [ -f "$ROOT/Assets/AppIcon.icns" ] && cp "$ROOT/Assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # Must live in Contents/Resources: codesign rejects unsealed content at the app root.
 RES_BUNDLE="$BIN_DIR/Runway_Runway.bundle"

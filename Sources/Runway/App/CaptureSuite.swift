@@ -1,5 +1,4 @@
 import AppKit
-import SwiftUI
 
 @MainActor
 enum CaptureSuite {
@@ -28,7 +27,10 @@ enum CaptureSuite {
                 "codex": .loaded(ProviderUsage(
                     fiveHour: UsageWindow(usedPercent: 21, resetsAt: now.addingTimeInterval(4 * 3600 + 6 * 60)),
                     weekly: UsageWindow(usedPercent: 53, resetsAt: now.addingTimeInterval(4 * 86400 + 18 * 3600)),
-                    planLabel: "Plus"
+                    planLabel: "Plus",
+                    resetCredits: UsageResetCredits(
+                        availableCount: 2,
+                        expirations: [now.addingTimeInterval(3 * 86400), now.addingTimeInterval(10 * 86400)])
                 )),
                 "antigravity": .loaded(ProviderUsage(
                     fiveHour: UsageWindow(usedPercent: 8, resetsAt: now.addingTimeInterval(54 * 60)),
@@ -41,16 +43,60 @@ enum CaptureSuite {
             lastUpdated: now
         )
 
+        let sessionStore = SessionStore.preview(sessions: [
+            AgentSession(
+                id: "working-antigravity",
+                providerID: "antigravity",
+                model: "gemini-4-neon",
+                projectID: "proj-code",
+                projectName: "code",
+                title: "Desktop Agent Session Monitoring",
+                state: .working,
+                startedAt: now.addingTimeInterval(-8 * 60),
+                updatedAt: now.addingTimeInterval(-45),
+                openURL: URL(string: "https://app.t3.codes/threads/example/working-antigravity"),
+                isSubagent: false
+            ),
+            AgentSession(
+                id: "waiting-codex",
+                providerID: "codex",
+                model: "gpt-5.2",
+                projectID: "proj-runway",
+                projectName: "runway",
+                title: "Wire Session Awareness into Runway",
+                state: .waitingForInput,
+                startedAt: now.addingTimeInterval(-22 * 60),
+                updatedAt: now.addingTimeInterval(-3 * 60),
+                openURL: URL(string: "https://app.t3.codes/threads/example/waiting-codex"),
+                isSubagent: false
+            ),
+            AgentSession(
+                id: "completed-codex",
+                providerID: "codex",
+                model: "gpt-5.2",
+                projectID: "proj-code",
+                projectName: "code",
+                title: "Fix make install Across Repos",
+                state: .completed,
+                startedAt: now.addingTimeInterval(-2 * 3600),
+                updatedAt: now.addingTimeInterval(-6 * 60),
+                openURL: URL(string: "https://app.t3.codes/threads/example/completed-codex"),
+                isSubagent: false
+            ),
+        ], lastUpdated: now)
+
         let prevHidden = AppSettings.shared.hiddenProviderIDs
+        let prevMonitoring = AppSettings.shared.sessionMonitoringEnabled
         AppSettings.shared.hiddenProviderIDs = ["claude", "opencode"]
-        defer { AppSettings.shared.hiddenProviderIDs = prevHidden }
+        AppSettings.shared.sessionMonitoringEnabled = true
+        defer {
+            AppSettings.shared.hiddenProviderIDs = prevHidden
+            AppSettings.shared.sessionMonitoringEnabled = prevMonitoring
+        }
 
         // 1. Popover
-        let popoverView = MenuView(store: store)
-            .background(Color(nsColor: .windowBackgroundColor))
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .environment(\.colorScheme, .dark)
-        try renderPNG(popoverView, width: 320, to: dir.appendingPathComponent("popover.png"))
+        let menuController = MenuViewController(store: store, sessionStore: sessionStore)
+        try renderPNG(menuController.view, width: 320, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent("popover.png"))
 
         // 2. Menu bar strip
         let tokens = [
@@ -58,35 +104,23 @@ enum CaptureSuite {
             MenuBarLabel.Token(logoResource: "antigravity", text: "8%", locked: false),
         ]
         let labelImage = MenuBarLabel.image(tokens: tokens)
-        let menuBarView = HStack {
-            Image(nsImage: labelImage)
-                .foregroundStyle(.white)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
-        .background(Color(white: 0.14))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .padding(8)
-        .background(Color(white: 0.08))
-        .environment(\.colorScheme, .dark)
-        try renderPNG(menuBarView, width: nil, to: dir.appendingPathComponent("menubar.png"))
+        let menuBarContainer = MenuBarStripPreviewView(image: labelImage)
+        try renderPNG(menuBarContainer, width: nil, to: dir.appendingPathComponent("menubar.png"))
 
         // 3. Settings
-        let settingsView = SettingsView()
-            .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
-            .environment(\.colorScheme, .dark)
-        try renderPNG(settingsView, width: 360, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent("settings.png"))
+        let settingsController = SettingsViewController()
+        try renderPNG(settingsController.view, width: 360, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent("settings.png"))
 
         print("Captured popover.png, menubar.png, settings.png to \(dir.path)")
     }
 
-    private static func renderPNG<V: View>(_ view: V, width: CGFloat?, fill: NSColor? = nil, to url: URL) throws {
-        let hosting = NSHostingView(rootView: view)
-        hosting.appearance = NSAppearance(named: .darkAqua)
-        let fitting = hosting.fittingSize
+    private static func renderPNG(_ view: NSView, width: CGFloat?, fill: NSColor? = nil, to url: URL) throws {
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.layoutSubtreeIfNeeded()
+        let fitting = view.fittingSize
         let size = NSSize(width: width ?? fitting.width, height: fitting.height)
-        hosting.frame = NSRect(origin: .zero, size: size)
-        hosting.layoutSubtreeIfNeeded()
+        view.frame = NSRect(origin: .zero, size: size)
+        view.layoutSubtreeIfNeeded()
 
         let scale: CGFloat = 2
         guard let rep = NSBitmapImageRep(
@@ -111,12 +145,47 @@ enum CaptureSuite {
             fill.setFill()
             NSRect(origin: .zero, size: size).fill()
         }
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+        view.cacheDisplay(in: view.bounds, to: rep)
         NSGraphicsContext.restoreGraphicsState()
 
         guard let data = rep.representation(using: .png, properties: [:]) else {
             throw NSError(domain: "CaptureSuite", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to encode PNG"])
         }
         try data.write(to: url)
+    }
+}
+
+private final class MenuBarStripPreviewView: NSView {
+    private let imageSize: NSSize
+
+    init(image: NSImage) {
+        self.imageSize = image.size
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let imageView = NSImageView(image: image)
+        imageView.contentTintColor = .white
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(imageView)
+        NSLayoutConstraint.activate([
+            imageView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            imageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var fittingSize: NSSize {
+        NSSize(width: imageSize.width + 40, height: imageSize.height + 26)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: 0.08, alpha: 1).setFill()
+        bounds.fill()
+
+        let pillRect = bounds.insetBy(dx: 8, dy: 8)
+        NSColor(white: 0.14, alpha: 1).setFill()
+        NSBezierPath(roundedRect: pillRect, xRadius: 6, yRadius: 6).fill()
     }
 }
