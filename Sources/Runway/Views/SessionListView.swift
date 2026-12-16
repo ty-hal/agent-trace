@@ -90,14 +90,14 @@ private final class SessionRowView: NSView {
         textStack.setHuggingPriority(.defaultLow, for: .horizontal)
 
         let badge = Self.makeBadge(for: session.state)
+        badge.setContentHuggingPriority(.required, for: .horizontal)
+        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let row = NSStackView(views: [logo, textStack, spacer, badge])
+        let row = NSStackView(views: [logo, textStack, badge])
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
+        row.distribution = .fill
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
 
@@ -107,8 +107,9 @@ private final class SessionRowView: NSView {
             row.leadingAnchor.constraint(equalTo: leadingAnchor),
             row.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-            textStack.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -70),
         ])
+        textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let click = NSClickGestureRecognizer(target: self, action: #selector(handleClick))
         addGestureRecognizer(click)

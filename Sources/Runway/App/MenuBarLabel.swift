@@ -73,8 +73,17 @@ enum MenuBarLabel {
                 laidOut.append((.image(lock), 2))
             }
             if token.activeCount > 0 {
-                let marker = token.activeCount == 1 ? "•" : "•\(min(token.activeCount, 9))"
-                laidOut.append((.text(NSAttributedString(string: marker, attributes: attributes)), 2))
+                // Tiny filled circle (not "•") so the marker does not read as a token separator.
+                let dotConfig = NSImage.SymbolConfiguration(pointSize: max(4, font.pointSize - 5), weight: .bold)
+                if let raw = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil),
+                   let dot = raw.withSymbolConfiguration(dotConfig) {
+                    dot.isTemplate = true
+                    laidOut.append((.image(dot), 2))
+                }
+                if token.activeCount > 1 {
+                    let marker = "\(min(token.activeCount, 9))"
+                    laidOut.append((.text(NSAttributedString(string: marker, attributes: attributes)), 1))
+                }
             }
         }
 
