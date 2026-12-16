@@ -100,8 +100,8 @@ enum CaptureSuite {
 
         // 2. Menu bar strip
         let tokens = [
-            MenuBarLabel.Token(logoResource: "codex", text: "21%", locked: false, activeCount: 1),
-            MenuBarLabel.Token(logoResource: "antigravity", text: "8%", locked: false, activeCount: 1),
+            MenuBarLabel.Token(logoResource: "codex", text: "21%", locked: false),
+            MenuBarLabel.Token(logoResource: "antigravity", text: "8%", locked: false),
         ]
         let labelImage = MenuBarLabel.image(tokens: tokens)
         let menuBarContainer = MenuBarStripPreviewView(image: labelImage)

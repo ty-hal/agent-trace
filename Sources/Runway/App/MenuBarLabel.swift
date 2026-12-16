@@ -6,8 +6,6 @@ enum MenuBarLabel {
         let logoResource: String
         let text: String
         let locked: Bool
-        /// Compact active-session count for this provider (0 hides the indicator).
-        var activeCount: Int = 0
     }
 
     private enum Piece {
@@ -71,19 +69,6 @@ enum MenuBarLabel {
             }
             if token.locked, let lock = symbol("lock.fill") {
                 laidOut.append((.image(lock), 2))
-            }
-            if token.activeCount > 0 {
-                // Tiny filled circle (not "•") so the marker does not read as a token separator.
-                let dotConfig = NSImage.SymbolConfiguration(pointSize: max(4, font.pointSize - 5), weight: .bold)
-                if let raw = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil),
-                   let dot = raw.withSymbolConfiguration(dotConfig) {
-                    dot.isTemplate = true
-                    laidOut.append((.image(dot), 2))
-                }
-                if token.activeCount > 1 {
-                    let marker = "\(min(token.activeCount, 9))"
-                    laidOut.append((.text(NSAttributedString(string: marker, attributes: attributes)), 1))
-                }
             }
         }
 

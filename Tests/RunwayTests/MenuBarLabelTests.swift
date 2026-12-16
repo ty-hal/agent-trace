@@ -48,12 +48,4 @@ struct MenuBarLabelTests {
         #expect(changed.size != first.size)
     }
 
-    @Test @MainActor func testActiveCountChangesRenderedImage() {
-        let base = [MenuBarLabel.Token(logoResource: "codex", text: "21%", locked: false, activeCount: 0)]
-        let withActive = [MenuBarLabel.Token(logoResource: "codex", text: "21%", locked: false, activeCount: 2)]
-        let first = MenuBarLabel.image(tokens: base)
-        let second = MenuBarLabel.image(tokens: withActive)
-        #expect(second !== first)
-        #expect(second.size.width > first.size.width)
-    }
 }

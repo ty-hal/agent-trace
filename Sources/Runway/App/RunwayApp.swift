@@ -50,13 +50,6 @@ final class RunwayApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWin
             MainActor.assumeIsolated { self?.updateMenuBarImage() }
         })
         observers.append(center.addObserver(
-            forName: SessionStore.didChangeNotification,
-            object: SessionStore.shared,
-            queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateMenuBarImage() }
-        })
-        observers.append(center.addObserver(
             forName: AppSettings.didChangeNotification,
             object: AppSettings.shared,
             queue: .main
@@ -68,18 +61,15 @@ final class RunwayApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWin
     private func updateMenuBarImage() {
         guard let button = statusItem?.button else { return }
         let store = UsageStore.shared
-        let sessions = SessionStore.shared
         let settings = AppSettings.shared
         let tokens = store.providers.filter { settings.isVisible($0) }.map { provider -> MenuBarLabel.Token in
             let state = store.state(for: provider)
             let usage: ProviderUsage?
             if case let .loaded(u) = state { usage = u } else { usage = nil }
-            let active = settings.sessionMonitoringEnabled ? sessions.activeCount(for: provider.id) : 0
             return MenuBarLabel.Token(
                 logoResource: provider.logoResource,
                 text: MenuBarLabel.percentText(usage: usage),
-                locked: usage?.isBlocked ?? false,
-                activeCount: active
+                locked: usage?.isBlocked ?? false
             )
         }
         let image = MenuBarLabel.image(tokens: tokens)
