@@ -26,6 +26,11 @@ final class RunwayApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWin
         SessionNotifier.shared.configureIfPossible()
         SessionStore.shared.start { sessions in
             SessionNotifier.shared.notify(sessions: sessions)
+            SessionAuditLogger.shared.record(
+                transitions: sessions,
+                sessionStore: SessionStore.shared,
+                usageStore: UsageStore.shared
+            )
         }
         PowerAssertionManager.shared.start(sessionStore: SessionStore.shared)
     }

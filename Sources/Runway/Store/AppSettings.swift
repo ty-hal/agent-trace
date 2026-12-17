@@ -21,6 +21,7 @@ final class AppSettings {
         static let hiddenProviderIDs = "hiddenProviderIDs"
         static let sessionMonitoringEnabled = "sessionMonitoringEnabled"
         static let sessionNotificationsEnabled = "sessionNotificationsEnabled"
+        static let sessionAuditLogEnabled = "sessionAuditLogEnabled"
         static let dismissedSessionIDs = "dismissedSessionIDs"
         static let preventIdleSleepWhileWorking = "preventIdleSleepWhileWorking"
         static let preventSleepOnBattery = "preventSleepOnBattery"
@@ -66,6 +67,14 @@ final class AppSettings {
         didSet {
             guard sessionNotificationsEnabled != oldValue else { return }
             defaults.set(sessionNotificationsEnabled, forKey: Key.sessionNotificationsEnabled)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var sessionAuditLogEnabled: Bool {
+        didSet {
+            guard sessionAuditLogEnabled != oldValue else { return }
+            defaults.set(sessionAuditLogEnabled, forKey: Key.sessionAuditLogEnabled)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -118,6 +127,7 @@ final class AppSettings {
         hiddenProviderIDs = Set(defaults.array(forKey: Key.hiddenProviderIDs) as? [String] ?? [])
         sessionMonitoringEnabled = defaults.object(forKey: Key.sessionMonitoringEnabled) as? Bool ?? true
         sessionNotificationsEnabled = defaults.object(forKey: Key.sessionNotificationsEnabled) as? Bool ?? false
+        sessionAuditLogEnabled = defaults.object(forKey: Key.sessionAuditLogEnabled) as? Bool ?? true
         dismissedSessionIDs = Set(defaults.array(forKey: Key.dismissedSessionIDs) as? [String] ?? [])
         preventIdleSleepWhileWorking = defaults.object(forKey: Key.preventIdleSleepWhileWorking) as? Bool ?? false
         preventSleepOnBattery = defaults.object(forKey: Key.preventSleepOnBattery) as? Bool ?? false

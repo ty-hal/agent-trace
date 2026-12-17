@@ -16,6 +16,8 @@ final class SettingsViewController: NSViewController {
     private let countdownSwitch = NSSwitch()
     private let sessionMonitoringSwitch = NSSwitch()
     private let sessionNotificationsSwitch = NSSwitch()
+    private let sessionAuditLogSwitch = NSSwitch()
+    private let auditStatusLabel = NSTextField(labelWithString: "")
     private let preventSleepSwitch = NSSwitch()
     private let preventSleepOnBatterySwitch = NSSwitch()
     private let batteryPercentStepper = NSStepper()
@@ -92,9 +94,33 @@ final class SettingsViewController: NSViewController {
         sessionNotificationsSwitch.target = self
         sessionNotificationsSwitch.action = #selector(handleSessionNotificationsToggle)
 
+        sessionAuditLogSwitch.state = settings.sessionAuditLogEnabled ? .on : .off
+        sessionAuditLogSwitch.target = self
+        sessionAuditLogSwitch.action = #selector(handleSessionAuditLogToggle)
+
+        auditStatusLabel.font = .systemFont(ofSize: 11)
+        auditStatusLabel.textColor = .secondaryLabelColor
+        auditStatusLabel.lineBreakMode = .byTruncatingMiddle
+        auditStatusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        auditStatusLabel.stringValue = auditSummaryText()
+
+        let revealAuditButton = NSButton(title: "Reveal Log", target: self, action: #selector(handleRevealAuditLog))
+        revealAuditButton.bezelStyle = .rounded
+        revealAuditButton.controlSize = .small
+        revealAuditButton.font = .systemFont(ofSize: 11)
+
+        let auditSpacer = NSView()
+        auditSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let auditStatusRow = NSStackView(views: [auditStatusLabel, auditSpacer, revealAuditButton])
+        auditStatusRow.orientation = .horizontal
+        auditStatusRow.alignment = .centerY
+        auditStatusRow.translatesAutoresizingMaskIntoConstraints = false
+
         let sessionsSection = makeSection(title: "Sessions", rows: [
             makeRow(title: "Monitor T3 Code sessions", control: sessionMonitoringSwitch),
             makeRow(title: "Notify on completion / attention", control: sessionNotificationsSwitch),
+            makeRow(title: "Record session audit log", control: sessionAuditLogSwitch),
+            auditStatusRow,
         ])
 
         // Power section
@@ -285,6 +311,34 @@ final class SettingsViewController: NSViewController {
         if enabled {
             SessionNotifier.shared.requestAuthorizationIfNeeded()
         }
+    }
+
+    @objc private func handleSessionAuditLogToggle() {
+        settings.sessionAuditLogEnabled = (sessionAuditLogSwitch.state == .on)
+    }
+
+    @objc private func handleRevealAuditLog() {
+        let url = SessionAuditLogger.shared.logURL
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else {
+            let dir = url.deletingLastPathComponent()
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            NSWorkspace.shared.open(dir)
+        }
+    }
+
+    private func auditSummaryText() -> String {
+        let logger = SessionAuditLogger.shared
+        let pipeline = logger.readActiveRTKPipelineName() ?? "none"
+        let url = logger.logURL
+        if let data = try? Data(contentsOf: url), !data.isEmpty {
+            let lines = data.reduce(0) { $0 + ($1 == 0x0A ? 1 : 0) }
+            let kb = max(1, (data.count + 512) / 1024)
+            return "RTK: \(pipeline) · \(lines) entries (\(kb) KB)"
+        }
+        return "RTK: \(pipeline) · no entries yet"
     }
 
     @objc private func handlePreventSleepToggle() {
