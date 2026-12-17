@@ -158,10 +158,20 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
                 SELECT 1
                 FROM orchestration_v2_projection_runtime_requests req
                 WHERE req.thread_id = t.thread_id AND req.status = 'pending'
-            )
+            ),
+            CASE
+                WHEN json_valid(pt.payload_json) THEN json_extract(pt.payload_json, '$.contextUsage.usedTokens')
+                ELSE NULL
+            END,
+            CASE
+                WHEN json_valid(pt.payload_json) THEN json_extract(pt.payload_json, '$.contextUsage.maxTokens')
+                ELSE NULL
+            END
         FROM orchestration_v2_projection_threads t
         INNER JOIN projection_projects p
             ON p.project_id = t.project_id AND p.deleted_at IS NULL
+        LEFT JOIN orchestration_v2_projection_provider_threads pt
+            ON pt.provider_thread_id = t.active_provider_thread_id
         LEFT JOIN orchestration_v2_projection_runs r
             ON r.thread_id = t.thread_id
             AND r.ordinal = (
@@ -202,6 +212,13 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
             let runIDRaw = Self.columnText(statement, 9)
             let statusRaw = Self.columnText(statement, 10)
             let waitingForInput = sqlite3_column_int(statement, 11) != 0
+            let contextUsedTokens = Self.columnInt(statement, 12)
+            let contextMaxTokens = Self.columnInt(statement, 13)
+            let contextUsage = SessionContextUsage(
+                usedTokens: contextUsedTokens,
+                maxTokens: contextMaxTokens,
+                provenance: .measured
+            )
 
             let openURL: URL? = environmentID.flatMap {
                 URL(string: "https://app.t3.codes/threads/\($0)/\(threadID)")
@@ -219,7 +236,8 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
                 updatedAt: ISO8601Timestamp.date(from: updatedAtRaw),
                 openURL: openURL,
                 isSubagent: !parentThreadID.isEmpty,
-                latestRunID: runIDRaw.nonBlank
+                latestRunID: runIDRaw.nonBlank,
+                contextUsage: contextUsage
             ))
         }
         return sessions
@@ -305,6 +323,11 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
     private static func columnText(_ statement: OpaquePointer, _ index: Int32) -> String {
         guard let cString = sqlite3_column_text(statement, index) else { return "" }
         return String(cString: cString)
+    }
+
+    private static func columnInt(_ statement: OpaquePointer, _ index: Int32) -> Int? {
+        guard sqlite3_column_type(statement, index) == SQLITE_INTEGER else { return nil }
+        return Int(sqlite3_column_int64(statement, index))
     }
 
     private final class OutputBox: @unchecked Sendable {

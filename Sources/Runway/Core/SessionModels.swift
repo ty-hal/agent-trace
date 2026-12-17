@@ -9,6 +9,47 @@ enum AgentSessionState: String, Equatable, Sendable {
     case unknown
 }
 
+struct SessionContextUsage: Equatable, Sendable {
+    enum Provenance: String, Equatable, Sendable {
+        case measured
+    }
+
+    let usedTokens: Int
+    let maxTokens: Int?
+    let provenance: Provenance
+
+    init?(usedTokens: Int?, maxTokens: Int?, provenance: Provenance = .measured) {
+        guard let usedTokens, usedTokens > 0 else { return nil }
+        self.usedTokens = usedTokens
+        self.maxTokens = (maxTokens ?? 0) > 0 ? maxTokens : nil
+        self.provenance = provenance
+    }
+
+    var compactLabel: String {
+        let used = Self.formatTokens(usedTokens)
+        if let maxTokens {
+            return "\(used) / \(Self.formatTokens(maxTokens))"
+        }
+        return used
+    }
+
+    static func formatTokens(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            let millions = Double(count) / 1_000_000.0
+            let rounded = (millions * 10).rounded() / 10
+            if rounded.truncatingRemainder(dividingBy: 1) == 0 {
+                return "\(Int(rounded))M"
+            }
+            return String(format: "%.1fM", rounded)
+        }
+        if count >= 1_000 {
+            let thousands = Int((Double(count) / 1_000.0).rounded())
+            return "\(thousands)k"
+        }
+        return "\(count)"
+    }
+}
+
 struct AgentSession: Identifiable, Equatable, Sendable {
     let id: String
     let providerID: String
@@ -22,6 +63,7 @@ struct AgentSession: Identifiable, Equatable, Sendable {
     let openURL: URL?
     let isSubagent: Bool
     var latestRunID: String? = nil
+    var contextUsage: SessionContextUsage? = nil
 }
 
 enum AgentSessionMapping {

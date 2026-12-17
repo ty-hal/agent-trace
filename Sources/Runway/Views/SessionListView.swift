@@ -162,6 +162,7 @@ private final class SessionRowView: NSView {
         var metaParts: [String] = []
         if let project = session.projectName.nonBlank { metaParts.append(project) }
         if let elapsed = Self.elapsedLabel(for: session) { metaParts.append(elapsed) }
+        if let context = session.contextUsage?.compactLabel { metaParts.append(context) }
         let meta = NSTextField(labelWithString: metaParts.joined(separator: " · "))
         meta.font = .systemFont(ofSize: 11)
         meta.textColor = .secondaryLabelColor
