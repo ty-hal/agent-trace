@@ -11,6 +11,8 @@ final class AppSettings {
     static let didChangeNotification = Notification.Name("RunwayAppSettingsDidChange")
     static let refreshIntervalChangedNotification = Notification.Name("RunwayRefreshIntervalDidChange")
     static let hiddenProvidersChangedNotification = Notification.Name("RunwayHiddenProvidersDidChange")
+    static let sessionMonitoringChangedNotification = Notification.Name("RunwaySessionMonitoringDidChange")
+    static let dismissedSessionsChangedNotification = Notification.Name("RunwayDismissedSessionsDidChange")
 
     private let defaults = UserDefaults.standard
     private enum Key {
@@ -19,6 +21,7 @@ final class AppSettings {
         static let hiddenProviderIDs = "hiddenProviderIDs"
         static let sessionMonitoringEnabled = "sessionMonitoringEnabled"
         static let sessionNotificationsEnabled = "sessionNotificationsEnabled"
+        static let dismissedSessionIDs = "dismissedSessionIDs"
         static let preventIdleSleepWhileWorking = "preventIdleSleepWhileWorking"
         static let preventSleepOnBattery = "preventSleepOnBattery"
         static let preventSleepMinBatteryPercent = "preventSleepMinBatteryPercent"
@@ -54,6 +57,7 @@ final class AppSettings {
         didSet {
             guard sessionMonitoringEnabled != oldValue else { return }
             defaults.set(sessionMonitoringEnabled, forKey: Key.sessionMonitoringEnabled)
+            NotificationCenter.default.post(name: Self.sessionMonitoringChangedNotification, object: self)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
     }
@@ -63,6 +67,14 @@ final class AppSettings {
             guard sessionNotificationsEnabled != oldValue else { return }
             defaults.set(sessionNotificationsEnabled, forKey: Key.sessionNotificationsEnabled)
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    var dismissedSessionIDs: Set<String> {
+        didSet {
+            guard dismissedSessionIDs != oldValue else { return }
+            defaults.set(Array(dismissedSessionIDs), forKey: Key.dismissedSessionIDs)
+            NotificationCenter.default.post(name: Self.dismissedSessionsChangedNotification, object: self)
         }
     }
 
@@ -106,6 +118,7 @@ final class AppSettings {
         hiddenProviderIDs = Set(defaults.array(forKey: Key.hiddenProviderIDs) as? [String] ?? [])
         sessionMonitoringEnabled = defaults.object(forKey: Key.sessionMonitoringEnabled) as? Bool ?? true
         sessionNotificationsEnabled = defaults.object(forKey: Key.sessionNotificationsEnabled) as? Bool ?? false
+        dismissedSessionIDs = Set(defaults.array(forKey: Key.dismissedSessionIDs) as? [String] ?? [])
         preventIdleSleepWhileWorking = defaults.object(forKey: Key.preventIdleSleepWhileWorking) as? Bool ?? false
         preventSleepOnBattery = defaults.object(forKey: Key.preventSleepOnBattery) as? Bool ?? false
         let storedBattery = defaults.object(forKey: Key.preventSleepMinBatteryPercent) as? Int ?? 25
@@ -137,6 +150,18 @@ final class AppSettings {
 
     func isVisible(_ provider: any UsageProvider) -> Bool {
         !hiddenProviderIDs.contains(provider.id)
+    }
+
+    func isSessionDismissed(_ sessionID: String) -> Bool {
+        dismissedSessionIDs.contains(sessionID)
+    }
+
+    func dismissSession(_ sessionID: String) {
+        dismissedSessionIDs.insert(sessionID)
+    }
+
+    func restoreDismissedSessions() {
+        dismissedSessionIDs.removeAll()
     }
 
     func setVisible(_ provider: any UsageProvider, _ visible: Bool) {

@@ -71,6 +71,8 @@ final class SessionNotifier: NSObject, UNUserNotificationCenterDelegate {
             return "Session completed"
         case .failed:
             return "Session failed"
+        case .interrupted:
+            return "Session stopped"
         case .working, .unknown:
             return "Session update"
         }

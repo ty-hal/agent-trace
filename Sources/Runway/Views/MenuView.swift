@@ -155,6 +155,9 @@ final class MenuViewController: NSViewController {
         observers.append(center.addObserver(forName: AppSettings.didChangeNotification, object: settings, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadContent() }
         })
+        observers.append(center.addObserver(forName: AppSettings.dismissedSessionsChangedNotification, object: settings, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reloadContent() }
+        })
         observers.append(center.addObserver(forName: PowerAssertionManager.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reloadContent() }
         })
@@ -171,17 +174,22 @@ final class MenuViewController: NSViewController {
         }
 
         if settings.sessionMonitoringEnabled {
-            var listed = sessionStore.activeSessions
-            let recent = sessionStore.recentCompletedSessions
-            // Prefer active; fill with recent up to a compact cap.
-            for session in recent where listed.count < 5 {
-                if !listed.contains(where: { $0.id == session.id }) {
-                    listed.append(session)
+            let allActive = sessionStore.activeSessions
+            let hiddenCount = allActive.filter { settings.isSessionDismissed($0.id) }.count
+            let listed = allActive.filter { !settings.isSessionDismissed($0.id) }
+            let list = SessionListView(
+                sessions: listed,
+                hiddenCount: hiddenCount,
+                onSelect: { [weak self] session in
+                    self?.handleSessionSelect(session)
+                },
+                onDismiss: { [weak self] session in
+                    self?.settings.dismissSession(session.id)
+                },
+                onRestoreHidden: { [weak self] in
+                    self?.settings.restoreDismissedSessions()
                 }
-            }
-            let list = SessionListView(sessions: listed) { [weak self] session in
-                self?.handleSessionSelect(session)
-            }
+            )
             sessionsContainer.addArrangedSubview(list)
             list.widthAnchor.constraint(equalTo: sessionsContainer.widthAnchor).isActive = true
             sessionsContainer.isHidden = false
@@ -358,7 +366,7 @@ final class MenuViewController: NSViewController {
     }
 }
 
-private final class PointerButton: NSButton {
+final class PointerButton: NSButton {
     override func resetCursorRects() {
         super.resetCursorRects()
         addCursorRect(bounds, cursor: .pointingHand)

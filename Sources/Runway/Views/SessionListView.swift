@@ -3,9 +3,19 @@ import AppKit
 @MainActor
 final class SessionListView: NSView {
     private let onSelect: (AgentSession) -> Void
+    private let onDismiss: ((AgentSession) -> Void)?
+    private let onRestoreHidden: (() -> Void)?
 
-    init(sessions: [AgentSession], onSelect: @escaping (AgentSession) -> Void) {
+    init(
+        sessions: [AgentSession],
+        hiddenCount: Int = 0,
+        onSelect: @escaping (AgentSession) -> Void,
+        onDismiss: ((AgentSession) -> Void)? = nil,
+        onRestoreHidden: (() -> Void)? = nil
+    ) {
         self.onSelect = onSelect
+        self.onDismiss = onDismiss
+        self.onRestoreHidden = onRestoreHidden
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -13,23 +23,54 @@ final class SessionListView: NSView {
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
         heading.textColor = .labelColor
 
+        let headerRow = NSStackView()
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 6
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addArrangedSubview(heading)
+
+        if hiddenCount > 0, onRestoreHidden != nil {
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let restoreButton = PointerButton(
+                title: "Show \(hiddenCount) hidden",
+                target: self,
+                action: #selector(handleRestoreHidden)
+            )
+            restoreButton.isBordered = false
+            restoreButton.font = .systemFont(ofSize: 11)
+            restoreButton.contentTintColor = .secondaryLabelColor
+            restoreButton.toolTip = "Restore hidden sessions"
+            headerRow.addArrangedSubview(spacer)
+            headerRow.addArrangedSubview(restoreButton)
+        }
+
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
-        stack.spacing = 6
+        stack.spacing = 4
         stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.addArrangedSubview(heading)
+        stack.addArrangedSubview(headerRow)
+        headerRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
 
         if sessions.isEmpty {
-            let empty = NSTextField(labelWithString: "No active sessions")
+            let emptyText = hiddenCount > 0 ? "All sessions hidden" : "No active sessions"
+            let empty = NSTextField(labelWithString: emptyText)
             empty.font = .systemFont(ofSize: 12)
             empty.textColor = .secondaryLabelColor
             stack.addArrangedSubview(empty)
         } else {
             for session in sessions {
-                let row = SessionRowView(session: session) { [weak self] selected in
-                    self?.onSelect(selected)
-                }
+                let row = SessionRowView(
+                    session: session,
+                    onSelect: { [weak self] selected in
+                        self?.onSelect(selected)
+                    },
+                    onDismiss: onDismiss == nil ? nil : { [weak self] dismissed in
+                        self?.onDismiss?(dismissed)
+                    }
+                )
                 stack.addArrangedSubview(row)
                 row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             }
@@ -46,18 +87,60 @@ final class SessionListView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func handleRestoreHidden() {
+        onRestoreHidden?()
+    }
 }
 
 @MainActor
 private final class SessionRowView: NSView {
     private let session: AgentSession
     private let onSelect: (AgentSession) -> Void
+    private let onDismiss: ((AgentSession) -> Void)?
+    private let badge: NSView
+    private let dismissButton: PointerButton?
+    private var isHovered = false {
+        didSet {
+            guard isHovered != oldValue else { return }
+            updateHoverState()
+        }
+    }
 
-    init(session: AgentSession, onSelect: @escaping (AgentSession) -> Void) {
+    init(
+        session: AgentSession,
+        onSelect: @escaping (AgentSession) -> Void,
+        onDismiss: ((AgentSession) -> Void)?
+    ) {
         self.session = session
         self.onSelect = onSelect
+        self.onDismiss = onDismiss
+        self.badge = Self.makeBadge(for: session.state)
+
+        if onDismiss != nil {
+            let button = PointerButton()
+            button.isBordered = false
+            let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+            button.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Hide session")?
+                .withSymbolConfiguration(config)
+            button.contentTintColor = .secondaryLabelColor
+            button.toolTip = "Hide session"
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.isHidden = true
+            self.dismissButton = button
+        } else {
+            self.dismissButton = nil
+        }
+
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
+        wantsLayer = true
+        layer?.cornerRadius = 6
+
+        if let dismissButton {
+            dismissButton.target = self
+            dismissButton.action = #selector(handleDismiss)
+        }
 
         let logo = NSImageView(image: Logo.nsImage(session.providerID, pointSize: 13))
         logo.contentTintColor = .labelColor
@@ -71,6 +154,9 @@ private final class SessionRowView: NSView {
         title.font = .systemFont(ofSize: 12, weight: .medium)
         title.textColor = .labelColor
         title.lineBreakMode = .byTruncatingTail
+        title.maximumNumberOfLines = 1
+        title.usesSingleLineMode = true
+        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         var metaParts: [String] = []
@@ -80,6 +166,9 @@ private final class SessionRowView: NSView {
         meta.font = .systemFont(ofSize: 11)
         meta.textColor = .secondaryLabelColor
         meta.lineBreakMode = .byTruncatingTail
+        meta.maximumNumberOfLines = 1
+        meta.usesSingleLineMode = true
+        meta.setContentHuggingPriority(.defaultLow, for: .horizontal)
         meta.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let textStack = NSStackView(views: [title, meta])
@@ -87,44 +176,106 @@ private final class SessionRowView: NSView {
         textStack.alignment = .leading
         textStack.spacing = 1
         textStack.translatesAutoresizingMaskIntoConstraints = false
-        textStack.setHuggingPriority(.defaultLow, for: .horizontal)
-
-        let badge = Self.makeBadge(for: session.state)
-        badge.setContentHuggingPriority(.required, for: .horizontal)
-        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        let row = NSStackView(views: [logo, textStack, badge])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.distribution = .fill
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
-
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 28),
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 2),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-        ])
         textStack.setContentHuggingPriority(.defaultLow, for: .horizontal)
         textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        let click = NSClickGestureRecognizer(target: self, action: #selector(handleClick))
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.setContentHuggingPriority(.required, for: .horizontal)
+        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        addSubview(logo)
+        addSubview(textStack)
+        addSubview(badge)
+        if let dismissButton {
+            addSubview(dismissButton)
+        }
+
+        var constraints: [NSLayoutConstraint] = [
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
+
+            logo.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            logo.centerYAnchor.constraint(equalTo: centerYAnchor),
+
+            textStack.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 8),
+            textStack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
+            textStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -10),
+
+            badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            badge.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ]
+
+        if let dismissButton {
+            constraints.append(contentsOf: [
+                dismissButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+                dismissButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+                dismissButton.widthAnchor.constraint(equalToConstant: 20),
+                dismissButton.heightAnchor.constraint(equalToConstant: 20),
+            ])
+        }
+
+        NSLayoutConstraint.activate(constraints)
+
+        let click = NSClickGestureRecognizer(target: self, action: #selector(handleClick(_:)))
         addGestureRecognizer(click)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas {
+            removeTrackingArea(area)
+        }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        isHovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        super.mouseExited(with: event)
+        isHovered = false
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
         addCursorRect(bounds, cursor: .pointingHand)
     }
 
-    @objc private func handleClick() {
+    private func updateHoverState() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = isHovered
+                ? NSColor.labelColor.withAlphaComponent(0.07).cgColor
+                : NSColor.clear.cgColor
+        }
+        if let dismissButton {
+            dismissButton.isHidden = !isHovered
+            badge.isHidden = isHovered
+        }
+    }
+
+    @objc private func handleClick(_ recognizer: NSClickGestureRecognizer) {
+        if let dismissButton, !dismissButton.isHidden {
+            let pointInButton = recognizer.location(in: dismissButton)
+            if dismissButton.bounds.contains(pointInButton) {
+                return
+            }
+        }
         onSelect(session)
+    }
+
+    @objc private func handleDismiss() {
+        onDismiss?(session)
     }
 
     private static func makeBadge(for state: AgentSessionState) -> NSView {
@@ -143,6 +294,9 @@ private final class SessionRowView: NSView {
         case .failed:
             label = "Failed"
             color = .systemRed
+        case .interrupted:
+            label = "Stopped"
+            color = .secondaryLabelColor
         case .unknown:
             label = "…"
             color = .tertiaryLabelColor

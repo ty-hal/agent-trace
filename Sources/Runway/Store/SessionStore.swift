@@ -23,11 +23,17 @@ final class SessionStore {
         }
     }
 
+    private struct SessionFingerprint: Equatable {
+        let state: AgentSessionState
+        let latestRunID: String?
+    }
+
     private let source: any SessionSource
     private var timer: DispatchSourceTimer?
+    private var scheduledInterval: TimeInterval?
     private var isPausedForSleep = false
     private var observers: [NSObjectProtocol] = []
-    private var previousStates: [String: AgentSessionState] = [:]
+    private var previousSnapshots: [String: SessionFingerprint] = [:]
     private var hasLoadedOnce = false
     private var onTransitions: (([AgentSession]) -> Void)?
 
@@ -45,7 +51,9 @@ final class SessionStore {
         store.sessions = sessions
         store.lastUpdated = lastUpdated
         store.hasLoadedOnce = true
-        store.previousStates = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.state) })
+        store.previousSnapshots = Dictionary(uniqueKeysWithValues: sessions.map {
+            ($0.id, SessionFingerprint(state: $0.state, latestRunID: $0.latestRunID))
+        })
         return store
     }
 
@@ -61,7 +69,7 @@ final class SessionStore {
 
         let center = NotificationCenter.default
         observers.append(center.addObserver(
-            forName: AppSettings.didChangeNotification,
+            forName: AppSettings.sessionMonitoringChangedNotification,
             object: AppSettings.shared,
             queue: .main
         ) { [weak self] _ in
@@ -93,7 +101,7 @@ final class SessionStore {
         let cutoff = Date().addingTimeInterval(-recentWindow)
         return sessions
             .filter { session in
-                guard session.state == .completed || session.state == .failed else { return false }
+                guard session.state == .completed || session.state == .failed || session.state == .interrupted else { return false }
                 guard let updated = session.updatedAt else { return false }
                 return updated >= cutoff
             }
@@ -116,7 +124,7 @@ final class SessionStore {
             if !sessions.isEmpty || isUnavailable {
                 sessions = []
                 isUnavailable = false
-                previousStates = [:]
+                previousSnapshots = [:]
                 hasLoadedOnce = false
                 notifyChanged()
             }
@@ -125,43 +133,76 @@ final class SessionStore {
         }
 
         isRefreshing = true
-        notifyChanged()
         defer {
             isRefreshing = false
-            notifyChanged()
             rescheduleTimer()
         }
 
         do {
-            let fetched = try await source.fetchSessions()
-            apply(fetched)
+            let snapshot = try await source.fetchSnapshot()
+            let wasUnavailable = isUnavailable
             isUnavailable = false
             lastUpdated = Date()
+            let changed = applyAndReportChange(snapshot.sessions, failedProjectIDs: snapshot.failedProjectIDs)
+            if !changed && wasUnavailable {
+                notifyChanged()
+            }
         } catch {
-            // T3 closed / CLI missing → empty, quiet.
-            apply([])
+            // T3 closed / DB missing → empty, quiet.
+            let wasUnavailable = isUnavailable
             isUnavailable = true
             lastUpdated = Date()
+            let changed = applyAndReportChange([])
+            if !changed && !wasUnavailable {
+                notifyChanged()
+            }
         }
     }
 
     /// Applies a new session snapshot and returns sessions that transitioned into attention/terminal states.
     @discardableResult
-    func apply(_ fetched: [AgentSession]) -> [AgentSession] {
-        let nextStates = Dictionary(uniqueKeysWithValues: fetched.map { ($0.id, $0.state) })
+    func apply(_ fetched: [AgentSession], failedProjectIDs: Set<String> = []) -> [AgentSession] {
+        applyInternal(fetched, failedProjectIDs: failedProjectIDs).transitioned
+    }
+
+    private func applyAndReportChange(_ fetched: [AgentSession], failedProjectIDs: Set<String> = []) -> Bool {
+        applyInternal(fetched, failedProjectIDs: failedProjectIDs).changed
+    }
+
+    private func applyInternal(
+        _ fetched: [AgentSession],
+        failedProjectIDs: Set<String>
+    ) -> (transitioned: [AgentSession], changed: Bool) {
+        let retained = failedProjectIDs.isEmpty
+            ? []
+            : sessions.filter { failedProjectIDs.contains($0.projectID) }
+        let merged = (fetched + retained).sorted {
+            ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast)
+        }
+
+        let nextSnapshots = Dictionary(
+            merged.map { ($0.id, SessionFingerprint(state: $0.state, latestRunID: $0.latestRunID)) },
+            uniquingKeysWith: { first, _ in first }
+        )
         var transitioned: [AgentSession] = []
 
         if hasLoadedOnce {
             for session in fetched {
-                let previous = previousStates[session.id]
-                if let previous, Self.isNotifiableTransition(from: previous, to: session.state) {
+                guard let previous = previousSnapshots[session.id] else { continue }
+                let stateChanged = Self.isNotifiableTransition(from: previous.state, to: session.state)
+                let newRunFinished: Bool = {
+                    guard let newRun = session.latestRunID, newRun != previous.latestRunID else { return false }
+                    return session.state == .completed || session.state == .failed || session.state == .waitingForInput
+                }()
+                if stateChanged || newRunFinished {
                     transitioned.append(session)
                 }
             }
         }
 
-        sessions = fetched
-        previousStates = nextStates
+        let changed = (sessions != merged) || !hasLoadedOnce
+        sessions = merged
+        previousSnapshots = nextSnapshots
         hasLoadedOnce = true
 
         if !transitioned.isEmpty {
@@ -172,8 +213,10 @@ final class SessionStore {
                 userInfo: ["sessions": transitioned]
             )
         }
-        notifyChanged()
-        return transitioned
+        if changed {
+            notifyChanged()
+        }
+        return (transitioned, changed)
     }
 
     static func isNotifiableTransition(from previous: AgentSessionState, to next: AgentSessionState) -> Bool {
@@ -181,7 +224,7 @@ final class SessionStore {
         switch next {
         case .waitingForInput, .completed, .failed:
             return true
-        case .working, .unknown:
+        case .working, .interrupted, .unknown:
             return false
         }
     }
@@ -191,6 +234,7 @@ final class SessionStore {
         isPausedForSleep = true
         timer?.cancel()
         timer = nil
+        scheduledInterval = nil
     }
 
     private func resumeFromSleep() {
@@ -201,12 +245,20 @@ final class SessionStore {
     }
 
     private func rescheduleTimer() {
-        timer?.cancel()
-        timer = nil
-        guard !isPausedForSleep else { return }
-        guard AppSettings.shared.sessionMonitoringEnabled else { return }
+        guard !isPausedForSleep, AppSettings.shared.sessionMonitoringEnabled else {
+            timer?.cancel()
+            timer = nil
+            scheduledInterval = nil
+            return
+        }
 
         let interval = preferredInterval
+        if timer != nil, scheduledInterval == interval {
+            return
+        }
+        timer?.cancel()
+        timer = nil
+        scheduledInterval = interval
         let source = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         let leeway = max(1, Int(interval * 0.20))
         source.schedule(deadline: .now() + interval, repeating: interval, leeway: .seconds(leeway))

@@ -77,6 +77,10 @@ final class PowerAssertionManager {
     func reevaluate() {
         let settings = AppSettings.shared
         let store = sessionStore ?? SessionStore.shared
+        guard settings.preventIdleSleepWhileWorking, store.hasWorkingSessions else {
+            release(reason: "policy")
+            return
+        }
         let power = Self.readPowerState()
         let newestAge: TimeInterval? = store.sessions
             .compactMap(\.updatedAt)
@@ -84,8 +88,8 @@ final class PowerAssertionManager {
             .min()
 
         let input = PowerAssertionPolicyInput(
-            preventIdleSleepWhileWorking: settings.preventIdleSleepWhileWorking,
-            hasWorkingSessions: store.hasWorkingSessions,
+            preventIdleSleepWhileWorking: true,
+            hasWorkingSessions: true,
             onACPower: power.onACPower,
             preventSleepOnBattery: settings.preventSleepOnBattery,
             batteryPercent: power.batteryPercent,
