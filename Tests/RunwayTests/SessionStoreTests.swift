@@ -35,9 +35,70 @@ struct SessionStoreTests {
     @Test func testDoesNotNotifyWorkingToWorkingOrUnknown() {
         #expect(SessionStore.isNotifiableTransition(from: .working, to: .working) == false)
         #expect(SessionStore.isNotifiableTransition(from: .working, to: .unknown) == false)
+        #expect(SessionStore.isNotifiableTransition(from: .working, to: .interrupted) == false)
         #expect(SessionStore.isNotifiableTransition(from: .waitingForInput, to: .completed) == false)
         #expect(SessionStore.isNotifiableTransition(from: .completed, to: .failed) == false)
         #expect(SessionStore.isNotifiableTransition(from: .working, to: .failed) == true)
+    }
+
+    @Test func testRepeatedTurnWithNewRunIdNotifiesOnce() {
+        let store = SessionStore.preview(sessions: [
+            sample(id: "a", state: .completed, provider: "codex", latestRunID: "run-1"),
+        ])
+
+        let sameRun = store.apply([
+            sample(id: "a", state: .completed, provider: "codex", latestRunID: "run-1"),
+        ])
+        #expect(sameRun.isEmpty)
+
+        let nextRun = store.apply([
+            sample(id: "a", state: .completed, provider: "codex", latestRunID: "run-2"),
+        ])
+        #expect(nextRun.map(\.id) == ["a"])
+
+        let repeatedPoll = store.apply([
+            sample(id: "a", state: .completed, provider: "codex", latestRunID: "run-2"),
+        ])
+        #expect(repeatedPoll.isEmpty)
+    }
+
+    @Test func testPartialProjectFailurePreservesStateForNextTransition() {
+        let store = SessionStore.preview(sessions: [
+            sample(id: "a", state: .working, provider: "codex", projectID: "proj-1", latestRunID: "run-1"),
+            sample(id: "b", state: .working, provider: "antigravity", projectID: "proj-2", latestRunID: "run-2"),
+        ])
+
+        // proj-1 fails to fetch this poll; proj-2 succeeds.
+        let duringFailure = store.apply(
+            [sample(id: "b", state: .working, provider: "antigravity", projectID: "proj-2", latestRunID: "run-2")],
+            failedProjectIDs: ["proj-1"]
+        )
+        #expect(duringFailure.isEmpty)
+        #expect(store.sessions.count == 2)
+
+        // Next poll succeeds for proj-1 and session "a" completed during the outage.
+        let recovered = store.apply([
+            sample(id: "a", state: .completed, provider: "codex", projectID: "proj-1", latestRunID: "run-1"),
+            sample(id: "b", state: .working, provider: "antigravity", projectID: "proj-2", latestRunID: "run-2"),
+        ])
+        #expect(recovered.map(\.id) == ["a"])
+    }
+
+    @Test func testDismissAndRestorePersistsInAppSettings() {
+        let settings = AppSettings.shared
+        let previous = settings.dismissedSessionIDs
+        defer { settings.dismissedSessionIDs = previous }
+
+        settings.dismissedSessionIDs = []
+        #expect(settings.isSessionDismissed("sess-1") == false)
+
+        settings.dismissSession("sess-1")
+        #expect(settings.isSessionDismissed("sess-1") == true)
+        let stored = UserDefaults.standard.array(forKey: "dismissedSessionIDs") as? [String] ?? []
+        #expect(stored.contains("sess-1"))
+
+        settings.restoreDismissedSessions()
+        #expect(settings.isSessionDismissed("sess-1") == false)
     }
 
     @Test func testRecentCompletedIsCappedAndWindowed() {
@@ -61,20 +122,23 @@ struct SessionStoreTests {
         id: String,
         state: AgentSessionState,
         provider: String,
-        updatedAt: Date = Date()
+        projectID: String = "p",
+        updatedAt: Date = Date(),
+        latestRunID: String? = nil
     ) -> AgentSession {
         AgentSession(
             id: id,
             providerID: provider,
             model: nil,
-            projectID: "p",
+            projectID: projectID,
             projectName: "project",
             title: "Session \(id)",
             state: state,
             startedAt: updatedAt.addingTimeInterval(-60),
             updatedAt: updatedAt,
             openURL: nil,
-            isSubagent: false
+            isSubagent: false,
+            latestRunID: latestRunID
         )
     }
 }

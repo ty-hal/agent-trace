@@ -50,6 +50,10 @@ enum ISO8601Timestamp {
         guard let string else { return nil }
         return fractional.date(from: string) ?? whole.date(from: string)
     }
+
+    static func string(from date: Date) -> String {
+        fractional.string(from: date)
+    }
 }
 
 enum ProviderState: Equatable, Sendable {

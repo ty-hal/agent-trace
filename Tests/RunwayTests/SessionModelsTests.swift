@@ -9,6 +9,9 @@ struct SessionModelsTests {
         #expect(AgentSessionMapping.state(status: "completed", waitingForInput: false) == .completed)
         #expect(AgentSessionMapping.state(status: "error", waitingForInput: false) == .failed)
         #expect(AgentSessionMapping.state(status: "failed", waitingForInput: false) == .failed)
+        #expect(AgentSessionMapping.state(status: "interrupted", waitingForInput: false) == .interrupted)
+        #expect(AgentSessionMapping.state(status: "canceled", waitingForInput: false) == .interrupted)
+        #expect(AgentSessionMapping.state(status: "idle", waitingForInput: false) == .unknown)
         #expect(AgentSessionMapping.state(status: "bogus", waitingForInput: false) == .unknown)
         #expect(AgentSessionMapping.state(status: nil, waitingForInput: false) == .unknown)
     }
@@ -82,5 +85,53 @@ struct SessionModelsTests {
         #expect(waiting.isSubagent == true)
         #expect(waiting.title == "Untitled session")
         #expect(dtos[1].toSession(projectName: "x", dateParser: formatter) == nil)
+    }
+
+    @Test func testDecodesLatestRunIdAndNonFractionalTimestamp() throws {
+        let json = """
+        [{
+          "threadId": "t-1",
+          "projectId": "p-1",
+          "status": "interrupted",
+          "providerInstanceId": "codex",
+          "latestRunId": "run-42",
+          "createdAt": "2026-12-16T02:17:15Z",
+          "updatedAt": "2026-12-16T02:18:00Z"
+        }]
+        """.data(using: .utf8)!
+
+        let dtos = try JSONDecoder().decode([T3ThreadDTO].self, from: json)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let session = try #require(dtos[0].toSession(projectName: "runway", dateParser: formatter))
+        #expect(session.state == .interrupted)
+        #expect(session.latestRunID == "run-42")
+        #expect(session.startedAt != nil)
+        #expect(session.updatedAt != nil)
+    }
+
+    @Test func testDefaultStateDatabasePathHonorsT3CodeHome() {
+        let custom = T3CodeSessionSource.defaultStateDatabasePath(environment: ["T3CODE_HOME": "/tmp/custom-t3"])
+        #expect(custom == "/tmp/custom-t3/userdata/statev2.sqlite")
+    }
+
+    @Test func testRunProcessReadsFullStdoutAndHandlesNonZeroExit() async throws {
+        let data = try await T3CodeSessionSource.runProcess(
+            executable: "/usr/bin/python3",
+            arguments: ["-c", "print('x' * 32768)"],
+            timeout: 5
+        )
+        #expect(data.count == 32769)
+
+        do {
+            _ = try await T3CodeSessionSource.runProcess(
+                executable: "/usr/bin/false",
+                arguments: [],
+                timeout: 5
+            )
+            Issue.record("Expected nonZeroExit error")
+        } catch T3CodeSessionSource.ProcessError.nonZeroExit(let code) {
+            #expect(code != 0)
+        }
     }
 }

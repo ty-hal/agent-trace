@@ -5,6 +5,7 @@ enum AgentSessionState: String, Equatable, Sendable {
     case waitingForInput
     case completed
     case failed
+    case interrupted
     case unknown
 }
 
@@ -20,6 +21,7 @@ struct AgentSession: Identifiable, Equatable, Sendable {
     let updatedAt: Date?
     let openURL: URL?
     let isSubagent: Bool
+    var latestRunID: String? = nil
 }
 
 enum AgentSessionMapping {
@@ -34,6 +36,8 @@ enum AgentSessionMapping {
             return .completed
         case "error", "failed":
             return .failed
+        case "interrupted", "canceled", "cancelled":
+            return .interrupted
         default:
             return .unknown
         }
@@ -70,6 +74,7 @@ struct T3ThreadDTO: Decodable, Sendable {
     var model: String?
     var waitingForInput: Bool?
     var parentThreadId: String?
+    var latestRunId: String?
     var createdAt: String?
     var updatedAt: String?
 
@@ -90,16 +95,13 @@ struct T3ThreadDTO: Decodable, Sendable {
             startedAt: Self.parseDate(createdAt, with: dateParser),
             updatedAt: Self.parseDate(updatedAt, with: dateParser),
             openURL: link.flatMap(URL.init(string:)),
-            isSubagent: parentThreadId != nil
+            isSubagent: parentThreadId != nil,
+            latestRunID: latestRunId?.nonBlank
         )
     }
 
     private static func parseDate(_ raw: String?, with formatter: ISO8601DateFormatter) -> Date? {
         guard let raw, !raw.isEmpty else { return nil }
-        if let date = formatter.date(from: raw) { return date }
-        // Fractional seconds variants.
-        let fallback = ISO8601DateFormatter()
-        fallback.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fallback.date(from: raw)
+        return formatter.date(from: raw) ?? ISO8601Timestamp.date(from: raw)
     }
 }

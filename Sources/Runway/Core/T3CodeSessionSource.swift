@@ -2,8 +2,20 @@ import AppKit
 import Foundation
 import SQLite3
 
+struct SessionSnapshot: Sendable {
+    let sessions: [AgentSession]
+    let failedProjectIDs: Set<String>
+}
+
 protocol SessionSource: Sendable {
     func fetchSessions() async throws -> [AgentSession]
+    func fetchSnapshot() async throws -> SessionSnapshot
+}
+
+extension SessionSource {
+    func fetchSnapshot() async throws -> SessionSnapshot {
+        SessionSnapshot(sessions: try await fetchSessions(), failedProjectIDs: [])
+    }
 }
 
 enum T3CodeApp {
@@ -12,13 +24,15 @@ enum T3CodeApp {
 
     @MainActor
     static func open(_ url: URL) {
-        guard FileManager.default.fileExists(atPath: appURL.path) else {
+        let resolvedAppURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)
+            ?? (FileManager.default.fileExists(atPath: appURL.path) ? appURL : nil)
+        guard let resolvedAppURL else {
             NSWorkspace.shared.open(url)
             return
         }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
-        NSWorkspace.shared.open([url], withApplicationAt: appURL, configuration: configuration) { _, error in
+        NSWorkspace.shared.open([url], withApplicationAt: resolvedAppURL, configuration: configuration) { _, error in
             if let error {
                 NSLog("Runway: open in T3 Code failed: \(error.localizedDescription)")
                 DispatchQueue.main.async { NSWorkspace.shared.open(url) }
@@ -33,129 +47,207 @@ struct T3ProjectRecord: Equatable, Sendable {
     let workspaceRoot: String?
 }
 
-/// Read-only T3 Code session source: SQLite project enumeration + `t3 thread list --json` fan-out.
-struct T3CodeSessionSource: SessionSource {
+/// Read-only T3 Code session source: queries `statev2.sqlite` directly with `stat()` change detection.
+final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
     var commandTimeout: TimeInterval = 5
-    var maxConcurrentLists: Int = 4
-    var stateDatabasePath: String = NSHomeDirectory() + "/.t3/userdata/statev2.sqlite"
-    var t3Candidates: [String] = [
-        NSHomeDirectory() + "/.local/bin/t3",
-        "/opt/homebrew/bin/t3",
-        "/usr/local/bin/t3",
-    ]
+    var stateDatabasePath: String
+    /// Only threads updated within this window (or currently running) are loaded.
+    var recentWindow: TimeInterval = 2 * 60 * 60
+
+    private struct FileStamp: Equatable {
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+        let inode: UInt64
+    }
+
+    private struct CacheState {
+        var dbStamp: FileStamp?
+        var walStamp: FileStamp?
+        var snapshot: SessionSnapshot?
+        var environmentID: String?
+        var environmentIDLoaded = false
+    }
+
+    private let lock = NSLock()
+    private var cache = CacheState()
+
+    init(
+        stateDatabasePath: String = T3CodeSessionSource.defaultStateDatabasePath(),
+        recentWindow: TimeInterval = 2 * 60 * 60
+    ) {
+        self.stateDatabasePath = stateDatabasePath
+        self.recentWindow = recentWindow
+    }
+
+    static func defaultStateDatabasePath(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        let base = environment["T3CODE_HOME"]?.nonBlank ?? (NSHomeDirectory() + "/.t3")
+        return (base as NSString).appendingPathComponent("userdata/statev2.sqlite")
+    }
 
     func fetchSessions() async throws -> [AgentSession] {
-        guard let t3Path = locateT3() else { return [] }
-        let projects = loadProjects()
-        guard !projects.isEmpty else { return [] }
-
-        return await withTaskGroup(of: [AgentSession].self, returning: [AgentSession].self) { group in
-            var iterator = projects.makeIterator()
-            var inFlight = 0
-            var collected: [AgentSession] = []
-
-            func enqueueNext() {
-                while inFlight < maxConcurrentLists, let project = iterator.next() {
-                    inFlight += 1
-                    let path = t3Path
-                    let timeout = commandTimeout
-                    group.addTask {
-                        await Self.listThreads(t3Path: path, project: project, timeout: timeout)
-                    }
-                }
-            }
-
-            enqueueNext()
-            for await batch in group {
-                inFlight -= 1
-                collected.append(contentsOf: batch)
-                enqueueNext()
-            }
-            return collected.sorted { lhs, rhs in
-                (lhs.updatedAt ?? .distantPast) > (rhs.updatedAt ?? .distantPast)
-            }
-        }
+        try await fetchSnapshot().sessions
     }
 
-    func locateT3() -> String? {
-        let fm = FileManager.default
-        for path in t3Candidates where fm.isExecutableFile(atPath: path) {
-            return path
-        }
-        if let path = LoginShellEnv.value("PATH") {
-            for dir in path.split(separator: ":") {
-                let candidate = String(dir) + "/t3"
-                if fm.isExecutableFile(atPath: candidate) { return candidate }
-            }
-        }
-        return nil
+    func fetchSnapshot() async throws -> SessionSnapshot {
+        fetchSnapshotSync()
     }
 
-    func loadProjects() -> [T3ProjectRecord] {
+    private func fetchSnapshotSync() -> SessionSnapshot {
+        let dbPath = stateDatabasePath
+        let walPath = dbPath + "-wal"
+        let dbStamp = Self.fileStamp(at: dbPath)
+        guard let dbStamp else {
+            return SessionSnapshot(sessions: [], failedProjectIDs: [])
+        }
+        let walStamp = Self.fileStamp(at: walPath)
+
+        lock.lock()
+        if cache.dbStamp == dbStamp, cache.walStamp == walStamp, let cached = cache.snapshot {
+            lock.unlock()
+            return cached
+        }
+        let envID: String?
+        if cache.environmentIDLoaded {
+            envID = cache.environmentID
+        } else {
+            envID = Self.loadEnvironmentID(forDatabasePath: dbPath)
+            cache.environmentID = envID
+            cache.environmentIDLoaded = true
+        }
+        lock.unlock()
+
+        let sessions = loadSessionsFromSQLite(dbPath: dbPath, environmentID: envID)
+        let snapshot = SessionSnapshot(sessions: sessions, failedProjectIDs: [])
+
+        lock.lock()
+        cache.dbStamp = dbStamp
+        cache.walStamp = walStamp
+        cache.snapshot = snapshot
+        lock.unlock()
+
+        return snapshot
+    }
+
+    private func loadSessionsFromSQLite(dbPath: String, environmentID: String?) -> [AgentSession] {
         var db: OpaquePointer?
-        guard sqlite3_open_v2(stateDatabasePath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
             return []
         }
         defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 200)
 
+        let cutoff = ISO8601Timestamp.string(from: Date().addingTimeInterval(-recentWindow))
         let sql = """
-        SELECT project_id, title, workspace_root
-        FROM projection_projects
-        WHERE deleted_at IS NULL
+        SELECT
+            t.thread_id,
+            t.project_id,
+            p.title,
+            t.title,
+            COALESCE(t.provider_instance_id, t.default_provider),
+            json_extract(t.payload_json, '$.modelSelection.model'),
+            json_extract(t.payload_json, '$.lineage.parentThreadId'),
+            t.created_at,
+            t.updated_at,
+            r.run_id,
+            r.status,
+            EXISTS(
+                SELECT 1
+                FROM orchestration_v2_projection_runtime_requests req
+                WHERE req.thread_id = t.thread_id AND req.status = 'pending'
+            )
+        FROM orchestration_v2_projection_threads t
+        INNER JOIN projection_projects p
+            ON p.project_id = t.project_id AND p.deleted_at IS NULL
+        LEFT JOIN orchestration_v2_projection_runs r
+            ON r.thread_id = t.thread_id
+            AND r.ordinal = (
+                SELECT MAX(r2.ordinal)
+                FROM orchestration_v2_projection_runs r2
+                WHERE r2.thread_id = t.thread_id AND r2.status <> 'queued'
+            )
+        WHERE t.deleted_at IS NULL
+          AND t.archived_at IS NULL
+          AND (r.status = 'running' OR t.updated_at >= ?1)
+        ORDER BY t.updated_at DESC
         """
+
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             return []
         }
         defer { sqlite3_finalize(statement) }
 
-        var projects: [T3ProjectRecord] = []
+        let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(statement, 1, cutoff, -1, SQLITE_TRANSIENT)
+
+        var sessions: [AgentSession] = []
         while sqlite3_step(statement) == SQLITE_ROW {
-            let id = Self.columnText(statement, 0)
-            guard !id.isEmpty else { continue }
-            let title = Self.columnText(statement, 1)
-            let root = Self.columnText(statement, 2)
-            projects.append(T3ProjectRecord(
-                id: id,
-                title: title.isEmpty ? String(id.prefix(8)) : title,
-                workspaceRoot: root.isEmpty ? nil : root
+            let threadID = Self.columnText(statement, 0)
+            guard !threadID.isEmpty else { continue }
+            let projectID = Self.columnText(statement, 1)
+            let rawProjectTitle = Self.columnText(statement, 2)
+            let projectName = rawProjectTitle.isEmpty
+                ? (projectID.isEmpty ? "Project" : String(projectID.prefix(8)))
+                : rawProjectTitle
+            let rawTitle = Self.columnText(statement, 3)
+            let providerRaw = Self.columnText(statement, 4)
+            let modelRaw = Self.columnText(statement, 5)
+            let parentThreadID = Self.columnText(statement, 6)
+            let createdAtRaw = Self.columnText(statement, 7)
+            let updatedAtRaw = Self.columnText(statement, 8)
+            let runIDRaw = Self.columnText(statement, 9)
+            let statusRaw = Self.columnText(statement, 10)
+            let waitingForInput = sqlite3_column_int(statement, 11) != 0
+
+            let openURL: URL? = environmentID.flatMap {
+                URL(string: "https://app.t3.codes/threads/\($0)/\(threadID)")
+            }
+
+            sessions.append(AgentSession(
+                id: threadID,
+                providerID: AgentSessionMapping.normalizeProviderID(providerRaw),
+                model: modelRaw.nonBlank,
+                projectID: projectID,
+                projectName: projectName,
+                title: rawTitle.nonBlank ?? "Untitled session",
+                state: AgentSessionMapping.state(status: statusRaw.nonBlank, waitingForInput: waitingForInput),
+                startedAt: ISO8601Timestamp.date(from: createdAtRaw),
+                updatedAt: ISO8601Timestamp.date(from: updatedAtRaw),
+                openURL: openURL,
+                isSubagent: !parentThreadID.isEmpty,
+                latestRunID: runIDRaw.nonBlank
             ))
         }
-        return projects
+        return sessions
     }
 
-    private static func listThreads(t3Path: String, project: T3ProjectRecord, timeout: TimeInterval) async -> [AgentSession] {
-        let data: Data
-        do {
-            data = try await runProcess(
-                executable: t3Path,
-                arguments: ["thread", "list", "--project", project.id, "--json"],
-                timeout: timeout
-            )
-        } catch {
-            return []
-        }
-        guard !data.isEmpty else { return [] }
-
-        let decoder = JSONDecoder()
-        let dtos: [T3ThreadDTO]
-        do {
-            dtos = try decoder.decode([T3ThreadDTO].self, from: data)
-        } catch {
-            // Some CLI versions may wrap the array; try a single object as a last resort.
-            if let one = try? decoder.decode(T3ThreadDTO.self, from: data) {
-                dtos = [one]
-            } else {
-                return []
-            }
-        }
-
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return dtos.compactMap { $0.toSession(projectName: project.title, dateParser: formatter) }
+    private static func fileStamp(at path: String) -> FileStamp? {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return nil }
+        return FileStamp(
+            mtimeSec: st.st_mtimespec.tv_sec,
+            mtimeNsec: st.st_mtimespec.tv_nsec,
+            size: st.st_size,
+            inode: st.st_ino
+        )
     }
 
-    private static func runProcess(executable: String, arguments: [String], timeout: TimeInterval) async throws -> Data {
+    private static func loadEnvironmentID(forDatabasePath dbPath: String) -> String? {
+        let dir = (dbPath as NSString).deletingLastPathComponent
+        let envPath = (dir as NSString).appendingPathComponent("environment-id")
+        return try? String(contentsOfFile: envPath, encoding: .utf8).nonBlank
+    }
+
+    enum ProcessError: Error {
+        case nonZeroExit(Int32)
+        case timedOut
+    }
+
+    static func runProcess(executable: String, arguments: [String], timeout: TimeInterval) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executable)
@@ -167,27 +259,44 @@ struct T3CodeSessionSource: SessionSource {
 
             let box = OutputBox()
             let resumeBox = ResumeBox(continuation: continuation)
+            let group = DispatchGroup()
 
+            group.enter()
             process.terminationHandler = { proc in
-                let data = box.data
-                resumeBox.finish(.success(data))
+                box.setExitStatus(proc.terminationStatus)
+                group.leave()
             }
 
             do {
                 try process.run()
             } catch {
+                group.leave()
                 resumeBox.finish(.failure(error))
                 return
             }
 
+            group.enter()
             DispatchQueue.global(qos: .utility).async {
-                box.data = stdout.fileHandleForReading.readDataToEndOfFile()
+                let data = stdout.fileHandleForReading.readDataToEndOfFile()
+                box.setData(data)
+                group.leave()
             }
 
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+            let timeoutWork = DispatchWorkItem {
                 if process.isRunning {
                     process.terminate()
-                    resumeBox.finish(.success(Data()))
+                    resumeBox.finish(.failure(ProcessError.timedOut))
+                }
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutWork)
+
+            group.notify(queue: DispatchQueue.global(qos: .utility)) {
+                timeoutWork.cancel()
+                let (data, status) = box.snapshot()
+                if status == 0 {
+                    resumeBox.finish(.success(data))
+                } else {
+                    resumeBox.finish(.failure(ProcessError.nonZeroExit(status)))
                 }
             }
         }
@@ -199,7 +308,27 @@ struct T3CodeSessionSource: SessionSource {
     }
 
     private final class OutputBox: @unchecked Sendable {
-        var data = Data()
+        private let lock = NSLock()
+        private var data = Data()
+        private var exitStatus: Int32 = 0
+
+        func setData(_ data: Data) {
+            lock.lock()
+            self.data = data
+            lock.unlock()
+        }
+
+        func setExitStatus(_ status: Int32) {
+            lock.lock()
+            self.exitStatus = status
+            lock.unlock()
+        }
+
+        func snapshot() -> (Data, Int32) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (data, exitStatus)
+        }
     }
 
     private final class ResumeBox: @unchecked Sendable {
