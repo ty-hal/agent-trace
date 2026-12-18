@@ -26,7 +26,8 @@ struct SessionStoreTests {
             sample(id: "c", state: .working, provider: "codex"),
         ]
         let transitioned = store.apply(next)
-        #expect(Set(transitioned.map(\.id)) == Set(["a", "b"]))
+        #expect(transitioned.map(\.id) == ["b"])
+        #expect(store.apply(next).map(\.id) == ["a"])
         #expect(store.activeCount(for: "codex") == 1)
         #expect(store.activeCount(for: "antigravity") == 1)
         #expect(store.hasWorkingSessions)
@@ -36,7 +37,7 @@ struct SessionStoreTests {
         #expect(SessionStore.isNotifiableTransition(from: .working, to: .working) == false)
         #expect(SessionStore.isNotifiableTransition(from: .working, to: .unknown) == false)
         #expect(SessionStore.isNotifiableTransition(from: .working, to: .interrupted) == false)
-        #expect(SessionStore.isNotifiableTransition(from: .waitingForInput, to: .completed) == false)
+        #expect(SessionStore.isNotifiableTransition(from: .waitingForInput, to: .completed) == true)
         #expect(SessionStore.isNotifiableTransition(from: .completed, to: .failed) == false)
         #expect(SessionStore.isNotifiableTransition(from: .working, to: .failed) == true)
     }
@@ -54,12 +55,25 @@ struct SessionStoreTests {
         let nextRun = store.apply([
             sample(id: "a", state: .completed, provider: "codex", latestRunID: "run-2"),
         ])
-        #expect(nextRun.map(\.id) == ["a"])
+        #expect(nextRun.isEmpty)
 
         let repeatedPoll = store.apply([
             sample(id: "a", state: .completed, provider: "codex", latestRunID: "run-2"),
         ])
-        #expect(repeatedPoll.isEmpty)
+        #expect(repeatedPoll.map(\.id) == ["a"])
+        #expect(store.apply([
+            sample(id: "a", state: .completed, provider: "codex", latestRunID: "run-2"),
+        ]).isEmpty)
+    }
+
+    @Test func testContinuationCancelsPendingCompletion() {
+        let running = sample(id: "a", state: .working, provider: "codex", latestRunID: "run-1")
+        let completed = sample(id: "a", state: .completed, provider: "codex", latestRunID: "run-1")
+        let continued = sample(id: "a", state: .working, provider: "codex", latestRunID: "run-2")
+        let store = SessionStore.preview(sessions: [running])
+
+        #expect(store.apply([completed]).isEmpty)
+        #expect(store.apply([continued]).isEmpty)
     }
 
     @Test func testPartialProjectFailurePreservesStateForNextTransition() {
@@ -81,7 +95,10 @@ struct SessionStoreTests {
             sample(id: "a", state: .completed, provider: "codex", projectID: "proj-1", latestRunID: "run-1"),
             sample(id: "b", state: .working, provider: "antigravity", projectID: "proj-2", latestRunID: "run-2"),
         ])
-        #expect(recovered.map(\.id) == ["a"])
+        #expect(recovered.isEmpty)
+        #expect(store.apply([
+            sample(id: "a", state: .completed, provider: "codex", projectID: "proj-1", latestRunID: "run-1"),
+        ]).map(\.id) == ["a"])
     }
 
     @Test func testDismissAndRestorePersistsInAppSettings() {

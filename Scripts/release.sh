@@ -57,11 +57,11 @@ cat <<EOF
   Version  : $VERSION
   sha256   : $SHA
 
-Cask fields (update Casks/tokens-runway.rb in saadjs/homebrew-tap):
+Cask fields (update Casks/tokens-runway.rb in your Homebrew tap):
   version "$VERSION"
   sha256  "$SHA"
-  url     "https://github.com/saadjs/Runway/releases/download/v$VERSION/Runway-$VERSION.zip"
+  url     "https://github.com/ty-hal/agenttrace/releases/download/v$VERSION/Runway-$VERSION.zip"
 
 Next:
-  gh release create v$VERSION "$ZIP" --repo saadjs/Runway --title "v$VERSION" --generate-notes
+  gh release create v$VERSION "$ZIP" --repo ty-hal/agenttrace --title "v$VERSION" --generate-notes
 EOF

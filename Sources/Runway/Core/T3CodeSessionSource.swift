@@ -153,12 +153,18 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
             t.created_at,
             t.updated_at,
             r.run_id,
-            r.status,
+            CASE WHEN EXISTS(
+                SELECT 1
+                FROM orchestration_v2_projection_subagents task
+                WHERE task.thread_id = t.thread_id
+                  AND (task.status IN ('pending', 'running', 'waiting')
+                    OR task.completion_delivery_state IN ('pending', 'claimed'))
+            ) THEN 'running' ELSE r.status END AS effective_status,
             EXISTS(
                 SELECT 1
                 FROM orchestration_v2_projection_runtime_requests req
                 WHERE req.thread_id = t.thread_id AND req.status = 'pending'
-            ),
+            ) AS waiting_for_input,
             CASE
                 WHEN json_valid(pt.payload_json) THEN json_extract(pt.payload_json, '$.contextUsage.usedTokens')
                 ELSE NULL
@@ -177,11 +183,12 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
             AND r.ordinal = (
                 SELECT MAX(r2.ordinal)
                 FROM orchestration_v2_projection_runs r2
-                WHERE r2.thread_id = t.thread_id AND r2.status <> 'queued'
+                WHERE r2.thread_id = t.thread_id
             )
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL
-          AND (r.status = 'running' OR t.updated_at >= ?1)
+          AND (effective_status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+            OR waiting_for_input OR t.updated_at >= ?1)
         ORDER BY t.updated_at DESC
         """
 

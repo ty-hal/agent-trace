@@ -69,10 +69,9 @@ struct AgentSession: Identifiable, Equatable, Sendable {
 enum AgentSessionMapping {
     /// Maps a T3 thread `status` + `waitingForInput` flag to Runway's session state.
     static func state(status: String?, waitingForInput: Bool) -> AgentSessionState {
+        if waitingForInput { return .waitingForInput }
         switch (status ?? "").lowercased() {
-        case "running" where waitingForInput:
-            return .waitingForInput
-        case "running":
+        case "queued", "preparing", "starting", "running", "waiting":
             return .working
         case "completed":
             return .completed

@@ -9,6 +9,8 @@
 - [ ] Verify the popover visually when graphical capture is available.
 - [x] Migrate all 37 tests to Swift Testing with Command Line Tools. 36 passed, live CLI check skipped by default.
 
+- [x] Track queued runs, runtime requests, and outstanding delegated work before reporting completion. Confirm completion on a second poll before notifying.
+
 ## Build notes
 
 On the Command Line Tools installation used for this build, the macOS 27 SDK exposed a SwiftUI macro whose plugin was missing. Building with the installed macOS 26.5 SDK succeeded.

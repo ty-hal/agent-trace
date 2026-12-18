@@ -1,6 +1,6 @@
 name: Publish to Homebrew tap
 
-# Syncs the cask in saadjs/homebrew-tap once a release built locally by Scripts/release.sh is published.
+# Syncs the cask in the configured tap once a release built locally by Scripts/release.sh is published.
 
 on:
   release:
@@ -16,6 +16,7 @@ permissions:
 
 jobs:
   update-tap:
+    if: vars.HOMEBREW_TAP_REPOSITORY != ''
     runs-on: ubuntu-latest
     steps:
       - name: Resolve tag and version
@@ -39,7 +40,7 @@ jobs:
       - name: Checkout tap
         uses: actions/checkout@v4
         with:
-          repository: saadjs/homebrew-tap
+          repository: ${{ vars.HOMEBREW_TAP_REPOSITORY }}
           token: ${{ secrets.HOMEBREW_TAP }}
           path: tap
 

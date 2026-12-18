@@ -23,7 +23,9 @@ final class RunwayApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWin
         observeState()
         updateMenuBarImage()
         UsageStore.shared.start()
-        SessionNotifier.shared.configureIfPossible()
+        if AppSettings.shared.sessionNotificationsEnabled {
+            SessionNotifier.shared.requestAuthorizationIfNeeded()
+        }
         SessionStore.shared.start { sessions in
             SessionNotifier.shared.notify(sessions: sessions)
             SessionAuditLogger.shared.record(

@@ -1,9 +1,9 @@
-<h1 align="center">Runway</h1>
+<h1 align="center">AgentTrace</h1>
 
 <p align="center">
   A minimal macOS menu-bar app that shows your <b>5-hour</b>, <b>weekly</b>, and <b>monthly</b> usage
   limits for <b>Claude Code</b>, <b>Codex</b>, <b>OpenCode Go</b>, and <b>Antigravity</b>.<br>
-  Native components, official logos, system colors only.
+  Tracks T3 Code sessions and can alert you when they need input, finish, or fail.
 </p>
 
 <p align="center">
@@ -11,11 +11,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/saadjs/Runway/releases"><img src="https://img.shields.io/github/v/release/saadjs/Runway?sort=semver&display_name=tag&label=release&color=2dba4e" alt="Latest release"></a>
+  <a href="https://github.com/ty-hal/agenttrace/releases"><img src="https://img.shields.io/github/v/release/ty-hal/agenttrace?sort=semver&display_name=tag&label=release&color=2dba4e" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-26%2B-000000?logo=apple&logoColor=white" alt="macOS 26+">
   <img src="https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white" alt="Swift 5">
-  <a href="https://github.com/saadjs/homebrew-tap"><img src="https://img.shields.io/badge/install-brew%20cask-FBB040?logo=homebrew&logoColor=white" alt="Homebrew cask"></a>
-  <img src="https://img.shields.io/badge/notarized-%E2%9C%93-2dba4e" alt="Notarized">
 </p>
 
 <p align="center">
@@ -57,11 +55,7 @@ and keep two bars.
 
 ## Install
 
-```bash
-brew install --cask saadjs/tap/tokens-runway
-```
-
-A notarized, stapled build straight from [Releases](https://github.com/saadjs/Runway/releases).
+Build from source with the commands below or check [Releases](https://github.com/ty-hal/agenttrace/releases) for packaged builds.
 
 ## Build & run
 
@@ -83,12 +77,12 @@ Bump `APP_VERSION` in `Scripts/build-app.sh`, then:
 
 ```bash
 ./Scripts/release.sh                                                    # signs, notarizes, staples, zips
-gh release create v1.6 build/Runway-1.6.zip --repo saadjs/Runway --generate-notes
+gh release create v1.6 build/Runway-1.6.zip --repo ty-hal/agenttrace --generate-notes
 ```
 
-Publishing the release triggers `.github/workflows/homebrew-tap.yml`, which
-updates the cask in `saadjs/homebrew-tap` automatically. (Needs the `HOMEBREW_TAP`
-repo secret, and a local `runway-notary` notarytool keychain profile for signing.)
+The release script uses the local `runway-notary` notarytool keychain profile.
+To enable automatic Homebrew updates, set the `HOMEBREW_TAP_REPOSITORY` repository variable
+to the tap that hosts `Casks/tokens-runway.rb` and configure the `HOMEBREW_TAP` secret.
 
 ## Adding another provider
 
@@ -114,3 +108,7 @@ Sources/Runway/
   Views/      MenuView, ProviderCardView, UsageBarView, SettingsView, Support
   Resources/  claude, codex, opencode, antigravity (.pdf)   official logos (template-tinted)
 ```
+
+## Credits
+
+AgentTrace originated from [saadjs/Runway](https://github.com/saadjs/Runway).

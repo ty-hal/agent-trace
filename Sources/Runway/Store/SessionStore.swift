@@ -34,6 +34,7 @@ final class SessionStore {
     private var isPausedForSleep = false
     private var observers: [NSObjectProtocol] = []
     private var previousSnapshots: [String: SessionFingerprint] = [:]
+    private var pendingCompletions: [String: SessionFingerprint] = [:]
     private var hasLoadedOnce = false
     private var onTransitions: (([AgentSession]) -> Void)?
 
@@ -125,6 +126,7 @@ final class SessionStore {
                 sessions = []
                 isUnavailable = false
                 previousSnapshots = [:]
+                pendingCompletions = [:]
                 hasLoadedOnce = false
                 notifyChanged()
             }
@@ -185,6 +187,7 @@ final class SessionStore {
             uniquingKeysWith: { first, _ in first }
         )
         var transitioned: [AgentSession] = []
+        var nextPendingCompletions: [String: SessionFingerprint] = [:]
 
         if hasLoadedOnce {
             for session in fetched {
@@ -194,7 +197,14 @@ final class SessionStore {
                     guard let newRun = session.latestRunID, newRun != previous.latestRunID else { return false }
                     return session.state == .completed || session.state == .failed || session.state == .waitingForInput
                 }()
-                if stateChanged || newRunFinished {
+                if session.state == .completed, let fingerprint = nextSnapshots[session.id] {
+                    // Require another successful poll of the same completed run before alerting.
+                    if pendingCompletions[session.id] == fingerprint {
+                        transitioned.append(session)
+                    } else if stateChanged || newRunFinished {
+                        nextPendingCompletions[session.id] = fingerprint
+                    }
+                } else if stateChanged || newRunFinished {
                     transitioned.append(session)
                 }
             }
@@ -202,6 +212,11 @@ final class SessionStore {
 
         let changed = (sessions != merged) || !hasLoadedOnce
         sessions = merged
+        // A failed project read cannot confirm or cancel a pending completion.
+        for session in retained where nextPendingCompletions[session.id] == nil {
+            nextPendingCompletions[session.id] = pendingCompletions[session.id]
+        }
+        pendingCompletions = nextPendingCompletions
         previousSnapshots = nextSnapshots
         hasLoadedOnce = true
 
@@ -220,6 +235,7 @@ final class SessionStore {
     }
 
     static func isNotifiableTransition(from previous: AgentSessionState, to next: AgentSessionState) -> Bool {
+        if previous == .waitingForInput { return next == .completed || next == .failed }
         guard previous == .working else { return false }
         switch next {
         case .waitingForInput, .completed, .failed:
@@ -272,7 +288,7 @@ final class SessionStore {
     }
 
     private var preferredInterval: TimeInterval {
-        if isPopoverOpen { return fastInterval }
+        if isPopoverOpen || !pendingCompletions.isEmpty { return fastInterval }
         if sessions.contains(where: { $0.state == .working || $0.state == .waitingForInput }) {
             return fastInterval
         }

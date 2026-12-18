@@ -75,6 +75,12 @@ struct SessionContextTests {
             status TEXT
         );
 
+        CREATE TABLE orchestration_v2_projection_subagents (
+            thread_id TEXT,
+            status TEXT,
+            completion_delivery_state TEXT
+        );
+
         INSERT INTO projection_projects VALUES ('proj-1', 'runway', NULL);
 
         INSERT INTO orchestration_v2_projection_threads VALUES
@@ -89,8 +95,10 @@ struct SessionContextTests {
 
         INSERT INTO orchestration_v2_projection_runs VALUES
             ('r-1', 't-ag', 1, 'running'),
-            ('r-2', 't-cx', 1, 'running'),
-            ('r-3', 't-bad', 1, 'running');
+            ('r-2', 't-cx', 1, 'completed'),
+            ('r-4', 't-cx', 2, 'queued'),
+            ('r-3', 't-bad', 1, 'completed');
+        INSERT INTO orchestration_v2_projection_runtime_requests VALUES ('t-bad', 'pending');
         """
         #expect(sqlite3_exec(db, setupSQL, nil, nil, nil) == SQLITE_OK)
 
@@ -103,9 +111,14 @@ struct SessionContextTests {
         #expect(byID["t-cx"]?.contextUsage == SessionContextUsage(usedTokens: 48_000, maxTokens: nil))
         #expect(byID["t-cx"]?.contextUsage?.compactLabel == "48k")
         #expect(byID["t-bad"]?.contextUsage == nil)
+        #expect(byID["t-bad"]?.state == .waitingForInput)
+        #expect(byID["t-cx"]?.state == .working)
+        #expect(byID["t-cx"]?.latestRunID == "r-4")
 
         // Mutate in WAL mode (new context usage & model limit) and verify cache invalidates
         let updateSQL = """
+        UPDATE orchestration_v2_projection_runtime_requests SET status = 'resolved';
+        INSERT INTO orchestration_v2_projection_subagents VALUES ('t-bad', 'completed', 'claimed');
         UPDATE orchestration_v2_projection_provider_threads
         SET payload_json = '{"contextUsage":{"usedTokens":130691,"maxTokens":475000}}'
         WHERE provider_thread_id = 'pt-cx';
@@ -113,6 +126,10 @@ struct SessionContextTests {
         #expect(sqlite3_exec(db, updateSQL, nil, nil, nil) == SQLITE_OK)
 
         let second = try await source.fetchSessions()
+        #expect(second.first { $0.id == "t-bad" }?.state == .working)
+        #expect(sqlite3_exec(db, "UPDATE orchestration_v2_projection_subagents SET completion_delivery_state = 'delivered'", nil, nil, nil) == SQLITE_OK)
+        let settled = try await source.fetchSessions()
+        #expect(settled.first { $0.id == "t-bad" }?.state == .completed)
         let updatedCX = second.first { $0.id == "t-cx" }
         #expect(updatedCX?.contextUsage == SessionContextUsage(usedTokens: 130_691, maxTokens: 475_000))
         #expect(updatedCX?.contextUsage?.compactLabel == "131k / 475k")

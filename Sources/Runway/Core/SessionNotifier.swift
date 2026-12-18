@@ -8,6 +8,7 @@ final class SessionNotifier: NSObject, UNUserNotificationCenterDelegate {
 
     private let categoryID = "runway.session"
     private var didConfigure = false
+    private var authorizationTask: Task<Bool, Never>?
 
     func configureIfPossible() {
         guard Bundle.main.bundleIdentifier != nil else { return }
@@ -28,11 +29,23 @@ final class SessionNotifier: NSObject, UNUserNotificationCenterDelegate {
     func requestAuthorizationIfNeeded() {
         guard Bundle.main.bundleIdentifier != nil else { return }
         configureIfPossible()
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, error in
-            if let error {
+        Task { _ = await authorizationGranted() }
+    }
+
+    private func authorizationGranted() async -> Bool {
+        if let authorizationTask { return await authorizationTask.value }
+        let task = Task {
+            do {
+                return try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+            } catch {
                 NSLog("Runway: notification authorization failed: \(error.localizedDescription)")
+                return false
             }
         }
+        authorizationTask = task
+        let granted = await task.value
+        authorizationTask = nil
+        return granted
     }
 
     func notify(sessions: [AgentSession]) {
@@ -40,6 +53,13 @@ final class SessionNotifier: NSObject, UNUserNotificationCenterDelegate {
         guard Bundle.main.bundleIdentifier != nil else { return }
         configureIfPossible()
 
+        Task {
+            guard await authorizationGranted(), AppSettings.shared.sessionNotificationsEnabled else { return }
+            post(sessions)
+        }
+    }
+
+    private func post(_ sessions: [AgentSession]) {
         for session in sessions {
             let content = UNMutableNotificationContent()
             content.title = notificationTitle(for: session)
