@@ -17,8 +17,8 @@
 </p>
 
 <p align="center">
-  <img src="docs/popover.png" alt="Runway popover showing Codex and Antigravity usage" width="320"><br><br>
-  <img src="docs/menubar.png" alt="Runway menu-bar label" width="290">
+  <img src="docs/popover.png" alt="AgentTrace popover showing Codex and Antigravity usage" width="320"><br><br>
+  <img src="docs/menubar.png" alt="AgentTrace menu-bar label" width="290">
 </p>
 
 ## What it does
@@ -41,7 +41,7 @@
 | OpenCode Go | `~/.local/share/opencode/auth.json` (or `OPENCODE_API_KEY`)                                 | `GET opencode.ai/zen/go/v1/usage`        |
 | Antigravity | Signed-in Google Antigravity CLI at `~/.local/bin/agy`                                      | `agy usage --json`                       |
 
-Claude tokens are **not** refreshed by Runway (the CLI rotates them); if the
+Claude tokens are **not** refreshed by AgentTrace (the CLI rotates them); if the
 session is expired it asks you to run `claude`. Codex tokens are refreshed and
 written back to `auth.json`, matching what the CLI does. OpenCode Go uses a
 long-lived API key, so there is nothing to refresh.
@@ -60,7 +60,7 @@ Build from source with the commands below or check [Releases](https://github.com
 ## Build & run
 
 ```bash
-make start     # builds build/Runway.app (ad-hoc signed) and launches it
+make start     # builds build/AgentTrace.app (ad-hoc signed) and launches it
 make install   # copies it to ~/Applications and relaunches (use this for Launch at login)
 make test      # runs Swift Testing with Command Line Tools
 make capture   # renders popover/menubar/settings PNGs to artifacts/latest/
@@ -77,21 +77,21 @@ Bump `APP_VERSION` in `Scripts/build-app.sh`, then:
 
 ```bash
 ./Scripts/release.sh                                                    # signs, notarizes, staples, zips
-gh release create v1.6 build/Runway-1.6.zip --repo ty-hal/agenttrace --generate-notes
+gh release create v1.13 build/AgentTrace-1.13.zip --repo ty-hal/agenttrace --generate-notes
 ```
 
 The release script uses the local `runway-notary` notarytool keychain profile.
 To enable automatic Homebrew updates, set the `HOMEBREW_TAP_REPOSITORY` repository variable
-to the tap that hosts `Casks/tokens-runway.rb` and configure the `HOMEBREW_TAP` secret.
+to the tap that hosts `Casks/agenttrace.rb` and configure the `HOMEBREW_TAP` secret.
 
 ## Adding another provider
 
 The app is intentionally modular. To support a new app:
 
-1. Add a type conforming to `UsageProvider` in `Sources/Runway/Providers/`,
+1. Add a type conforming to `UsageProvider` in `Sources/AgentTrace/Providers/`,
    implementing `fetchUsage() -> ProviderUsage` (a `fiveHour` and `weekly`
    `UsageWindow`).
-2. Drop its logo PDF in `Sources/Runway/Resources/` and reference it via
+2. Drop its logo PDF in `Sources/AgentTrace/Resources/` and reference it via
    `logoResource`.
 3. Append it to `ProviderRegistry.all`.
 
@@ -100,8 +100,8 @@ Everything else (refresh loop, UI, menu-bar label) picks it up automatically.
 ## Layout
 
 ```
-Sources/Runway/
-  App/        RunwayApp.swift        MenuBarExtra + accessory policy
+Sources/AgentTrace/
+  App/        AgentTraceApp.swift        MenuBarExtra + accessory policy
   Core/       UsageModels, UsageProvider, ProviderRegistry, Keychain
   Providers/  ClaudeProvider, CodexProvider, OpenCodeProvider, AntigravityProvider
   Store/      UsageStore, AppSettings    refresh loop + state, preferences

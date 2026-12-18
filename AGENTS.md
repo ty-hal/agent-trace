@@ -1,6 +1,6 @@
-# Runway
+# AgentTrace
 
-Runway is a minimal macOS menu-bar app showing **5-hour**, **weekly**, and (where the provider has one) **monthly** usage limits for the providers in `ProviderRegistry.all`. SwiftPM executable, macOS 26+, SwiftUI `MenuBarExtra`, menu-bar only (no Dock icon).
+AgentTrace is a minimal macOS menu-bar app showing **5-hour**, **weekly**, and (where the provider has one) **monthly** usage limits for the providers in `ProviderRegistry.all`. SwiftPM executable, macOS 26+, SwiftUI `MenuBarExtra`, menu-bar only (no Dock icon).
 
 ## Commands
 
@@ -9,8 +9,8 @@ make start / make install / make capture   # build+launch, install to ~/Applicat
 swift build                        # debug build (fast compile check)
 make test                          # credential/cache regression tests
 swift run                          # run unbundled for dev (shows in Dock; resource bundle found beside the executable)
-./Scripts/build-app.sh release     # build the real menu-bar app -> build/Runway.app (ad-hoc signed)
-open build/Runway.app          # launch it
+./Scripts/build-app.sh release     # build the real menu-bar app -> build/AgentTrace.app (ad-hoc signed)
+open build/AgentTrace.app          # launch it
 ./Scripts/make-icon.sh             # regenerate Assets/AppIcon.icns from the Graphite AI Quota PNG
 ```
 
@@ -39,7 +39,7 @@ Launch-at-login (`SMAppService.mainApp.register()`) only works from the **bundle
 ### Adding a provider (the intended extension path)
 
 1. New type conforming to `UsageProvider` in `Providers/`.
-2. Logo PDF in `Sources/Runway/Resources/` (referenced by `logoResource`); add it to `Package.swift` `resources:`.
+2. Logo PDF in `Sources/AgentTrace/Resources/` (referenced by `logoResource`); add it to `Package.swift` `resources:`.
 3. Append to `ProviderRegistry.all`.
    The refresh loop, popover, and menu-bar label pick it up automatically — **except** the menu-bar label only renders the first ~N providers explicitly (see gotcha below).
 
@@ -51,13 +51,13 @@ Launch-at-login (`SMAppService.mainApp.register()`) only works from the **bundle
 ### Token refresh policy (deliberate, do not "fix")
 
 - **Codex self-refreshes** on 401 via `auth.openai.com/oauth/token` and **writes the rotated tokens back to `auth.json`** (merging, preserving other keys) — matches what the CLI does, keeps both in sync.
-- **OpenCode Go has nothing to refresh** — it's a long-lived API key, so a 401 means revoked/rotated and Runway asks the user to run `opencode auth login`.
+- **OpenCode Go has nothing to refresh** — it's a long-lived API key, so a 401 means revoked/rotated and AgentTrace asks the user to run `opencode auth login`.
 
 ## Critical gotchas
 
 - **`MenuBarExtra` label rendering is severely limited.** It reliably renders an `Image` + one `Text` and **silently drops** additional sibling views, `ForEach`, nested stacks, and inline-Image-in-`Text`. The label is therefore drawn as a single template `NSImage` in `App/MenuBarLabel.swift` (gauge glyph + per-provider text + SF Symbol locks composited by hand). Do not try to rebuild it with SwiftUI views — it will only show the first token. The label is re-evaluated on every store change, so `MenuBarLabel.image` returns the cached image unless the tokens or menu-bar font size changed; it draws via a drawing handler (not the deprecated `lockFocus`) so the cached image stays sharp at any display scale.
 - Keep provider credential caches sensitive to token rotation and account switches. Never refresh credentials owned by another CLI.
-- **SwiftPM resource bundle + codesign.** `build-app.sh` copies `Runway_Runway.bundle` into `Contents/Resources/` and signs inner-bundle-first. Older SwiftPM emits it flat with no Info.plist, so the script **injects a minimal one** at the bundle root; Swift 6.4+ emits a standard `Contents/` layout, where the plist goes in `Contents/` only if missing — a root Info.plist there is unsealed content codesign rejects. Logos are **not** loaded via `Bundle.module` (its accessor `fatalError`s in a packaged app because it only looks at the bundle root); `Logo` in `Views/Support.swift` locates the bundle by hand and caches each image. The `.icns` and `LSUIElement`/`CFBundleIconFile` are also assembled in `build-app.sh` (there is no committed Info.plist for the app).
+- **SwiftPM resource bundle + codesign.** `build-app.sh` copies `AgentTrace_AgentTrace.bundle` into `Contents/Resources/` and signs inner-bundle-first. Older SwiftPM emits it flat with no Info.plist, so the script **injects a minimal one** at the bundle root; Swift 6.4+ emits a standard `Contents/` layout, where the plist goes in `Contents/` only if missing — a root Info.plist there is unsealed content codesign rejects. Logos are **not** loaded via `Bundle.module` (its accessor `fatalError`s in a packaged app because it only looks at the bundle root); `Logo` in `Views/Support.swift` locates the bundle by hand and caches each image. The `.icns` and `LSUIElement`/`CFBundleIconFile` are also assembled in `build-app.sh` (there is no committed Info.plist for the app).
 - **Rate limiting.** `UsageStore.refresh(force:)` throttles non-forced refreshes (open + the configurable refresh timer) to once per 30s; only the ↻ button passes `force: true`. The shortest interval offered in Settings is 1 min, well above the 30s throttle.
 
 ## UI conventions

@@ -1,4 +1,4 @@
-# Runway builds with the macOS 26.5 SDK: the macOS 27 SDK in this Command Line Tools
+# AgentTrace builds with the macOS 26.5 SDK: the macOS 27 SDK in this Command Line Tools
 # install ships a SwiftUI macro without its plugin.
 SDKROOT ?= $(shell xcrun --sdk macosx26.5 --show-sdk-path 2>/dev/null)
 export SDKROOT
@@ -7,20 +7,20 @@ export SDKROOT
 SWIFT_TEST_PLUGIN_PATH := $(shell dirname "$$(xcrun --find swiftc)")/../lib/swift/host/plugins/testing
 SWIFT_TEST_FLAGS := -Xswiftc -plugin-path -Xswiftc "$(SWIFT_TEST_PLUGIN_PATH)"
 
-APP := build/Runway.app
+APP := build/AgentTrace.app
 APP_INSTALL_DIR ?= $(HOME)/Applications
 
-STANDARDS_PROJECT := Runway
+STANDARDS_PROJECT := AgentTrace
 STANDARDS_CUSTOM_HELP := 1
 include ../make/standards.mk
 
 .PHONY: setup build start test check capture install clean
 
 help:
-	@printf '%s\n' 'Runway commands:' \
+	@printf '%s\n' 'AgentTrace commands:' \
 	  '  make setup    Check the Swift toolchain' \
-	  '  make build    Build build/Runway.app' \
-	  '  make start    Build and launch build/Runway.app' \
+	  '  make build    Build build/AgentTrace.app' \
+	  '  make start    Build and launch build/AgentTrace.app' \
 	  '  make test     Run Swift Testing with Command Line Tools' \
 	  '  make check    Release build + unit tests' \
 	  '  make capture  Render popover/menubar/settings PNGs to artifacts/latest/' \
@@ -33,7 +33,7 @@ build:
 	./Scripts/build-app.sh release
 
 start: build
-	-pkill -x Runway
+	-pkill -x AgentTrace
 	open $(APP)
 
 test:
@@ -42,14 +42,14 @@ test:
 check: build test
 
 capture: build
-	$(APP)/Contents/MacOS/Runway --capture artifacts/latest
+	$(APP)/Contents/MacOS/AgentTrace --capture artifacts/latest
 
 install: build
-	-pkill -x Runway
+	-pkill -x AgentTrace
 	mkdir -p "$(APP_INSTALL_DIR)"
-	rm -rf "$(APP_INSTALL_DIR)/Runway.app"
-	ditto $(APP) "$(APP_INSTALL_DIR)/Runway.app"
-	open "$(APP_INSTALL_DIR)/Runway.app"
+	rm -rf "$(APP_INSTALL_DIR)/AgentTrace.app"
+	ditto $(APP) "$(APP_INSTALL_DIR)/AgentTrace.app"
+	open "$(APP_INSTALL_DIR)/AgentTrace.app"
 
 clean:
 	rm -rf build .build artifacts

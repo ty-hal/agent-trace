@@ -1,10 +1,11 @@
 #!/bin/bash
-# Build the menu-bar-only Runway.app; ad-hoc signed unless SIGN_IDENTITY is set.
+# Keep app.runway as the macOS identity for existing preferences and permissions.
+# Build the menu-bar-only AgentTrace.app; ad-hoc signed unless SIGN_IDENTITY is set.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-release}"
-APP="$ROOT/build/Runway.app"
+APP="$ROOT/build/AgentTrace.app"
 
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 SIGN_FLAGS=(--force --sign "$SIGN_IDENTITY")
@@ -12,25 +13,25 @@ if [ "$SIGN_IDENTITY" != "-" ]; then
     SIGN_FLAGS+=(--options runtime --timestamp)
 fi
 
-APP_VERSION="${APP_VERSION:-1.12}"
+APP_VERSION="${APP_VERSION:-1.13}"
 APP_BUILD="${APP_BUILD:-1}"
 
 cd "$ROOT"
 swift build -c "$CONFIG"
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/Runway"
+BIN="$(swift build -c "$CONFIG" --show-bin-path)/AgentTrace"
 
 BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/Runway"
+cp "$BIN" "$APP/Contents/MacOS/AgentTrace"
 if [ "$CONFIG" = "release" ]; then
-    strip -x "$APP/Contents/MacOS/Runway"
+    strip -x "$APP/Contents/MacOS/AgentTrace"
 fi
 [ -f "$ROOT/Assets/AppIcon.icns" ] && cp "$ROOT/Assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 # Must live in Contents/Resources: codesign rejects unsealed content at the app root.
-RES_BUNDLE="$BIN_DIR/Runway_Runway.bundle"
-DEST_BUNDLE="$APP/Contents/Resources/Runway_Runway.bundle"
+RES_BUNDLE="$BIN_DIR/AgentTrace_AgentTrace.bundle"
+DEST_BUNDLE="$APP/Contents/Resources/AgentTrace_AgentTrace.bundle"
 if [ ! -d "$RES_BUNDLE" ]; then
     echo "ERROR: resource bundle not found at $RES_BUNDLE — provider logos would be missing." >&2
     exit 1
@@ -48,8 +49,8 @@ cat > "$RES_PLIST" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key><string>app.runway.resources</string>
-    <key>CFBundleName</key><string>Runway_Runway</string>
+    <key>CFBundleIdentifier</key><string>app.agenttrace.resources</string>
+    <key>CFBundleName</key><string>AgentTrace_AgentTrace</string>
     <key>CFBundlePackageType</key><string>BNDL</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 </dict>
@@ -62,17 +63,17 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Runway</string>
-    <key>CFBundleDisplayName</key><string>Runway</string>
+    <key>CFBundleName</key><string>AgentTrace</string>
+    <key>CFBundleDisplayName</key><string>AgentTrace</string>
     <key>CFBundleIdentifier</key><string>app.runway</string>
-    <key>CFBundleExecutable</key><string>Runway</string>
+    <key>CFBundleExecutable</key><string>AgentTrace</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSUIElement</key><true/>
-    <key>NSHumanReadableCopyright</key><string>Runway</string>
+    <key>NSHumanReadableCopyright</key><string>AgentTrace</string>
 </dict>
 </plist>
 PLIST

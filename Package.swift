@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "Runway",
+    name: "AgentTrace",
     platforms: [.macOS(.v26)],
     targets: [
         .executableTarget(
-            name: "Runway",
-            path: "Sources/Runway",
+            name: "AgentTrace",
+            path: "Sources/AgentTrace",
             resources: [
                 .copy("Resources/antigravity.pdf"),
                 .copy("Resources/claude.pdf"),
@@ -18,9 +18,9 @@ let package = Package(
                 .swiftLanguageMode(.v5),
             ]),
         .testTarget(
-            name: "RunwayTests",
-            dependencies: ["Runway"],
-            path: "Tests/RunwayTests",
+            name: "AgentTraceTests",
+            dependencies: ["AgentTrace"],
+            path: "Tests/AgentTraceTests",
             swiftSettings: [
                 .swiftLanguageMode(.v5),
             ]),
