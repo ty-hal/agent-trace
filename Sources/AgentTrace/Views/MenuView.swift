@@ -44,7 +44,7 @@ final class MenuViewController: NSViewController {
         root.translatesAutoresizingMaskIntoConstraints = false
 
         // Header
-        let titleLabel = NSTextField(labelWithString: "AgentTrace")
+        let titleLabel = NSTextField(labelWithString: "Agent Trace")
         titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .labelColor
 
@@ -86,7 +86,7 @@ final class MenuViewController: NSViewController {
         quitButton.isBordered = false
         quitButton.font = .systemFont(ofSize: 11)
         quitButton.contentTintColor = .secondaryLabelColor
-        quitButton.toolTip = "Quit AgentTrace"
+        quitButton.toolTip = "Quit Agent Trace"
         quitButton.keyEquivalent = "q"
         quitButton.keyEquivalentModifierMask = .command
 

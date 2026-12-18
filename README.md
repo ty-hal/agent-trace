@@ -1,4 +1,4 @@
-<h1 align="center">AgentTrace</h1>
+<h1 align="center">Agent Trace</h1>
 
 <p align="center">
   A minimal macOS menu-bar app that shows your <b>5-hour</b>, <b>weekly</b>, and <b>monthly</b> usage
@@ -11,14 +11,14 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ty-hal/agenttrace/releases"><img src="https://img.shields.io/github/v/release/ty-hal/agenttrace?sort=semver&display_name=tag&label=release&color=2dba4e" alt="Latest release"></a>
+  <a href="https://github.com/ty-hal/agent-trace/releases"><img src="https://img.shields.io/github/v/release/ty-hal/agent-trace?sort=semver&display_name=tag&label=release&color=2dba4e" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/macOS-26%2B-000000?logo=apple&logoColor=white" alt="macOS 26+">
   <img src="https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white" alt="Swift 5">
 </p>
 
 <p align="center">
-  <img src="docs/popover.png" alt="AgentTrace popover showing Codex and Antigravity usage" width="320"><br><br>
-  <img src="docs/menubar.png" alt="AgentTrace menu-bar label" width="290">
+  <img src="docs/popover.png" alt="Agent Trace popover showing Codex and Antigravity usage" width="320"><br><br>
+  <img src="docs/menubar.png" alt="Agent Trace menu-bar label" width="290">
 </p>
 
 ## What it does
@@ -41,7 +41,7 @@
 | OpenCode Go | `~/.local/share/opencode/auth.json` (or `OPENCODE_API_KEY`)                                 | `GET opencode.ai/zen/go/v1/usage`        |
 | Antigravity | Signed-in Google Antigravity CLI at `~/.local/bin/agy`                                      | `agy usage --json`                       |
 
-Claude tokens are **not** refreshed by AgentTrace (the CLI rotates them); if the
+Claude tokens are **not** refreshed by Agent Trace (the CLI rotates them); if the
 session is expired it asks you to run `claude`. Codex tokens are refreshed and
 written back to `auth.json`, matching what the CLI does. OpenCode Go uses a
 long-lived API key, so there is nothing to refresh.
@@ -55,12 +55,12 @@ and keep two bars.
 
 ## Install
 
-Build from source with the commands below or check [Releases](https://github.com/ty-hal/agenttrace/releases) for packaged builds.
+Build from source with the commands below or check [Releases](https://github.com/ty-hal/agent-trace/releases) for packaged builds.
 
 ## Build & run
 
 ```bash
-make start     # builds build/AgentTrace.app (ad-hoc signed) and launches it
+make start     # builds build/Agent Trace.app (ad-hoc signed) and launches it
 make install   # copies it to ~/Applications and relaunches (use this for Launch at login)
 make test      # runs Swift Testing with Command Line Tools
 make capture   # renders popover/menubar/settings PNGs to artifacts/latest/
@@ -77,7 +77,7 @@ Bump `APP_VERSION` in `Scripts/build-app.sh`, then:
 
 ```bash
 ./Scripts/release.sh                                                    # signs, notarizes, staples, zips
-gh release create v1.13 build/AgentTrace-1.13.zip --repo ty-hal/agenttrace --generate-notes
+gh release create v1.13 build/AgentTrace-1.13.zip --repo ty-hal/agent-trace --generate-notes
 ```
 
 The release script uses the local `runway-notary` notarytool keychain profile.
@@ -111,4 +111,4 @@ Sources/AgentTrace/
 
 ## Credits
 
-AgentTrace originated from [saadjs/Runway](https://github.com/saadjs/Runway).
+Agent Trace originated from [saadjs/Runway](https://github.com/saadjs/Runway).

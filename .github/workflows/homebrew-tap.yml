@@ -35,6 +35,15 @@ jobs:
           URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/AgentTrace-${VERSION}.zip"
           echo "Fetching $URL"
           curl -fsSL --retry 5 --retry-delay 5 --retry-connrefused -o AgentTrace.zip "$URL"
+          unzip -Z1 AgentTrace.zip > archive-entries.txt
+          if grep -Fxq 'Agent Trace.app/Contents/Info.plist' archive-entries.txt; then
+            echo 'app_source=Agent Trace.app' >> "$GITHUB_OUTPUT"
+          elif grep -Fxq 'AgentTrace.app/Contents/Info.plist' archive-entries.txt; then
+            echo 'app_source=AgentTrace.app' >> "$GITHUB_OUTPUT"
+          else
+            echo "App bundle missing from release archive" >&2
+            exit 1
+          fi
           echo "sha256=$(shasum -a 256 AgentTrace.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
 
       - name: Checkout tap
@@ -51,6 +60,13 @@ jobs:
           SHA="${{ steps.asset.outputs.sha256 }}"
           sed -i -E "s/^  version \".*\"/  version \"${VERSION}\"/" "$CASK"
           sed -i -E "s/^  sha256 \".*\"/  sha256 \"${SHA}\"/" "$CASK"
+          APP_SOURCE="${{ steps.asset.outputs.app_source }}"
+          sed -i -E 's/^  name ".*"/  name "Agent Trace"/' "$CASK"
+          if [ "$APP_SOURCE" = "Agent Trace.app" ]; then
+            sed -i -E 's/^  app .*/  app "Agent Trace.app"/' "$CASK"
+          else
+            sed -i -E 's/^  app .*/  app "AgentTrace.app", target: "Agent Trace.app"/' "$CASK"
+          fi
           # Keep in sync with LSMinimumSystemVersion in Scripts/build-app.sh.
           sed -i -E "s/^  depends_on macos: .*/  depends_on macos: :tahoe/" "$CASK"
           echo "--- updated cask ---"; sed -n '1,15p' "$CASK"

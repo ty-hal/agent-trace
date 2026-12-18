@@ -108,7 +108,7 @@ final class PowerAssertionManager {
     private func hold() {
         guard !isHolding else { return }
         var id: IOPMAssertionID = 0
-        let name = "AgentTrace — agent sessions working" as CFString
+        let name = "Agent Trace — agent sessions working" as CFString
         let result = IOPMAssertionCreateWithName(
             kIOPMAssertPreventUserIdleSystemSleep as CFString,
             IOPMAssertionLevel(kIOPMAssertionLevelOn),

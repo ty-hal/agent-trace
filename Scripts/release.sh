@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build, Developer ID sign, notarize, staple, and zip AgentTrace.app for Homebrew.
+# Build, Developer ID sign, notarize, staple, and zip Agent Trace.app for Homebrew.
 # Notary auth: a `runway-notary` profile (xcrun notarytool store-credentials runway-notary
 # --key <p8> --key-id <id> --issuer <id>), or NOTARY_KEY_PATH/NOTARY_KEY_ID/NOTARY_ISSUER_ID.
 set -euo pipefail
@@ -11,7 +11,7 @@ if [ -z "$SIGN_IDENTITY" ]; then
     echo "No Developer ID Application identity found; set SIGN_IDENTITY." >&2
     exit 1
 fi
-APP="$ROOT/build/AgentTrace.app"
+APP="$ROOT/build/Agent Trace.app"
 
 if [ -n "${NOTARY_KEY_PATH:-}" ]; then
     NOTARY_AUTH=(--key "$NOTARY_KEY_PATH" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID")
@@ -20,7 +20,7 @@ else
 fi
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \
-    "$ROOT/build/AgentTrace.app/Contents/Info.plist" 2>/dev/null || true)"
+    "$APP/Contents/Info.plist" 2>/dev/null || true)"
 
 echo "==> Building + Developer ID signing (hardened runtime)"
 SIGN_IDENTITY="$SIGN_IDENTITY" "$ROOT/Scripts/build-app.sh" release
@@ -60,8 +60,8 @@ cat <<EOF
 Cask fields (update Casks/agenttrace.rb in your Homebrew tap):
   version "$VERSION"
   sha256  "$SHA"
-  url     "https://github.com/ty-hal/agenttrace/releases/download/v$VERSION/AgentTrace-$VERSION.zip"
+  url     "https://github.com/ty-hal/agent-trace/releases/download/v$VERSION/AgentTrace-$VERSION.zip"
 
 Next:
-  gh release create v$VERSION "$ZIP" --repo ty-hal/agenttrace --title "v$VERSION" --generate-notes
+  gh release create v$VERSION "$ZIP" --repo ty-hal/agent-trace --title "v$VERSION" --generate-notes
 EOF

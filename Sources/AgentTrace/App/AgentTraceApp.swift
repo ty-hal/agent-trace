@@ -131,7 +131,7 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
 
         let controller = SettingsViewController()
         let window = SettingsNSWindow(contentViewController: controller)
-        window.title = "AgentTrace Settings"
+        window.title = "Agent Trace Settings"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
         window.delegate = self

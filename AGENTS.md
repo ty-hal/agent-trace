@@ -1,6 +1,6 @@
-# AgentTrace
+# Agent Trace
 
-AgentTrace is a minimal macOS menu-bar app showing **5-hour**, **weekly**, and (where the provider has one) **monthly** usage limits for the providers in `ProviderRegistry.all`. SwiftPM executable, macOS 26+, SwiftUI `MenuBarExtra`, menu-bar only (no Dock icon).
+Agent Trace is a minimal macOS menu-bar app showing **5-hour**, **weekly**, and (where the provider has one) **monthly** usage limits for the providers in `ProviderRegistry.all`. SwiftPM executable, macOS 26+, SwiftUI `MenuBarExtra`, menu-bar only (no Dock icon).
 
 ## Commands
 
@@ -9,8 +9,8 @@ make start / make install / make capture   # build+launch, install to ~/Applicat
 swift build                        # debug build (fast compile check)
 make test                          # credential/cache regression tests
 swift run                          # run unbundled for dev (shows in Dock; resource bundle found beside the executable)
-./Scripts/build-app.sh release     # build the real menu-bar app -> build/AgentTrace.app (ad-hoc signed)
-open build/AgentTrace.app          # launch it
+./Scripts/build-app.sh release     # build the real menu-bar app -> build/Agent Trace.app (ad-hoc signed)
+open "build/Agent Trace.app"          # launch it
 ./Scripts/make-icon.sh             # regenerate Assets/AppIcon.icns from the Graphite AI Quota PNG
 ```
 
@@ -51,7 +51,7 @@ Launch-at-login (`SMAppService.mainApp.register()`) only works from the **bundle
 ### Token refresh policy (deliberate, do not "fix")
 
 - **Codex self-refreshes** on 401 via `auth.openai.com/oauth/token` and **writes the rotated tokens back to `auth.json`** (merging, preserving other keys) — matches what the CLI does, keeps both in sync.
-- **OpenCode Go has nothing to refresh** — it's a long-lived API key, so a 401 means revoked/rotated and AgentTrace asks the user to run `opencode auth login`.
+- **OpenCode Go has nothing to refresh** — it's a long-lived API key, so a 401 means revoked/rotated and Agent Trace asks the user to run `opencode auth login`.
 
 ## Critical gotchas
 
