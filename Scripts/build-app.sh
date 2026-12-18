@@ -1,11 +1,11 @@
 #!/bin/bash
 # Keep app.runway as the macOS identity for existing preferences and permissions.
-# Build the menu-bar-only AgentTrace.app; ad-hoc signed unless SIGN_IDENTITY is set.
+# Build the menu-bar-only Agent Trace.app; ad-hoc signed unless SIGN_IDENTITY is set.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CONFIG="${1:-release}"
-APP="$ROOT/build/AgentTrace.app"
+APP="$ROOT/build/Agent Trace.app"
 
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 SIGN_FLAGS=(--force --sign "$SIGN_IDENTITY")
@@ -63,8 +63,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>AgentTrace</string>
-    <key>CFBundleDisplayName</key><string>AgentTrace</string>
+    <key>CFBundleName</key><string>Agent Trace</string>
+    <key>CFBundleDisplayName</key><string>Agent Trace</string>
     <key>CFBundleIdentifier</key><string>app.runway</string>
     <key>CFBundleExecutable</key><string>AgentTrace</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -73,7 +73,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSUIElement</key><true/>
-    <key>NSHumanReadableCopyright</key><string>AgentTrace</string>
+    <key>NSHumanReadableCopyright</key><string>Agent Trace</string>
 </dict>
 </plist>
 PLIST

@@ -7,7 +7,7 @@ export SDKROOT
 SWIFT_TEST_PLUGIN_PATH := $(shell dirname "$$(xcrun --find swiftc)")/../lib/swift/host/plugins/testing
 SWIFT_TEST_FLAGS := -Xswiftc -plugin-path -Xswiftc "$(SWIFT_TEST_PLUGIN_PATH)"
 
-APP := build/AgentTrace.app
+APP := build/Agent Trace.app
 APP_INSTALL_DIR ?= $(HOME)/Applications
 
 STANDARDS_PROJECT := AgentTrace
@@ -17,10 +17,10 @@ include ../make/standards.mk
 .PHONY: setup build start test check capture install clean
 
 help:
-	@printf '%s\n' 'AgentTrace commands:' \
+	@printf '%s\n' 'Agent Trace commands:' \
 	  '  make setup    Check the Swift toolchain' \
-	  '  make build    Build build/AgentTrace.app' \
-	  '  make start    Build and launch build/AgentTrace.app' \
+	  '  make build    Build build/Agent Trace.app' \
+	  '  make start    Build and launch build/Agent Trace.app' \
 	  '  make test     Run Swift Testing with Command Line Tools' \
 	  '  make check    Release build + unit tests' \
 	  '  make capture  Render popover/menubar/settings PNGs to artifacts/latest/' \
@@ -34,7 +34,7 @@ build:
 
 start: build
 	-pkill -x AgentTrace
-	open $(APP)
+	open "$(APP)"
 
 test:
 	swift test --disable-xctest $(SWIFT_TEST_FLAGS)
@@ -42,14 +42,14 @@ test:
 check: build test
 
 capture: build
-	$(APP)/Contents/MacOS/AgentTrace --capture artifacts/latest
+	"$(APP)/Contents/MacOS/AgentTrace" --capture artifacts/latest
 
 install: build
 	-pkill -x AgentTrace
 	mkdir -p "$(APP_INSTALL_DIR)"
-	rm -rf "$(APP_INSTALL_DIR)/AgentTrace.app"
-	ditto $(APP) "$(APP_INSTALL_DIR)/AgentTrace.app"
-	open "$(APP_INSTALL_DIR)/AgentTrace.app"
+	rm -rf "$(APP_INSTALL_DIR)/Agent Trace.app"
+	ditto "$(APP)" "$(APP_INSTALL_DIR)/Agent Trace.app"
+	open "$(APP_INSTALL_DIR)/Agent Trace.app"
 
 clean:
 	rm -rf build .build artifacts

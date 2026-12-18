@@ -12,6 +12,7 @@
 - [x] Track queued runs, runtime requests, and outstanding delegated work before reporting completion. Confirm completion on a second poll before notifying.
 
 - [x] Rename the Mac app, Swift package, and release artifacts to AgentTrace. Keep the macOS application identifier and existing audit log history.
+- [x] Use Agent Trace for the macOS app name. Resolve the cask source bundle from the release archive so older releases still install.
 
 ## Build notes
 
