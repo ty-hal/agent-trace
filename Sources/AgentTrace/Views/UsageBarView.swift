@@ -64,7 +64,7 @@ final class UsageBarView: NSView {
                 attributes: [.font: baseFont, .foregroundColor: NSColor.secondaryLabelColor]
             ))
             if showResetCountdown, let reset = resetCountdown(window.resetsAt) {
-                var suffix = " · resets in \(reset)"
+                var suffix = " · \(reset)"
                 if let clock = resetClockTime(window.resetsAt, style: resetStyle) {
                     suffix += " (\(clock))"
                 }

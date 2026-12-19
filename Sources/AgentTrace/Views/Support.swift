@@ -70,16 +70,17 @@ enum Logo {
     }
 }
 
-func resetCountdown(_ date: Date?) -> String? {
+func resetCountdown(_ date: Date?, now: Date = Date()) -> String? {
     guard let date else { return nil }
-    let seconds = Int(date.timeIntervalSinceNow)
-    guard seconds > 0 else { return "now" }
+    let seconds = Int(date.timeIntervalSince(now))
+    guard seconds > 0 else { return "resets now" }
     let d = seconds / 86_400
     let h = (seconds % 86_400) / 3_600
     let m = (seconds % 3_600) / 60
-    if d > 0 { return "\(d)d \(h)h" }
-    if h > 0 { return "\(h)h \(m)m" }
-    return "\(m)m"
+    if d > 0 { return "resets in \(d)d \(h)h" }
+    if h > 0 { return "resets in \(h)h \(m)m" }
+    if m > 0 { return "resets in \(m)m" }
+    return "resets in <1m"
 }
 
 enum ResetTimeStyle {
