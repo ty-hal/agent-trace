@@ -14,6 +14,8 @@
 - [x] Rename the Mac app, Swift package, and release artifacts to AgentTrace. Keep the macOS application identifier and existing audit log history.
 - [x] Use Agent Trace for the macOS app name. Resolve the cask source bundle from the release archive so older releases still install.
 
+- [x] Retain quota readings across transient failures when the credentials match. Keep refresh throttling independent of data freshness.
+
 ## Build notes
 
 On the Command Line Tools installation used for this build, the macOS 27 SDK exposed a SwiftUI macro whose plugin was missing. Building with the installed macOS 26.5 SDK succeeded.

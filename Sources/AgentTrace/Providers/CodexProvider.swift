@@ -8,10 +8,14 @@ struct CodexProvider: UsageProvider {
     func fetchUsage() async throws -> ProviderUsage {
         var creds = try CodexAuth.load()
         do {
-            return try await Self.fetch(with: creds)
+            return try await fetchScopedUsage(credential: creds.accessToken) {
+                try await Self.fetch(with: creds)
+            }
         } catch ProviderError.tokenExpired {
             creds = try await CodexAuth.refresh(creds)
-            return try await Self.fetch(with: creds)
+            return try await fetchScopedUsage(credential: creds.accessToken) {
+                try await Self.fetch(with: creds)
+            }
         }
     }
 
@@ -252,6 +256,10 @@ enum CodexUsageAPI {
             return try NetworkClient.decoder.decode(Response.self, from: data)
         case 401, 403:
             throw ProviderError.tokenExpired(cli: "codex")
+        case 429:
+            throw ProviderError.transient("Rate limited by Codex. Try again shortly.")
+        case 408, 500...599:
+            throw ProviderError.transient("Codex usage error: HTTP \(code)")
         default:
             throw ProviderError.message("Codex usage error: HTTP \(code)")
         }

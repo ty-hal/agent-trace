@@ -23,7 +23,7 @@ final class ProviderCardView: NSView {
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         var headerViews: [NSView] = [logoView, nameLabel, spacer]
-        if case let .loaded(usage) = state, let plan = usage.planLabel {
+        if let plan = state.displayedUsage?.planLabel {
             let planLabel = NSTextField(labelWithString: plan)
             planLabel.font = .systemFont(ofSize: 12)
             planLabel.textColor = .secondaryLabelColor
@@ -104,7 +104,8 @@ final class ProviderCardView: NSView {
                 row.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             ])
 
-        case let .loaded(usage):
+        case let .loaded(usage), let .stale(usage, _, _):
+            let showResetCountdown = showResetCountdown && state == .loaded(usage)
             var bars: [NSView] = [
                 UsageBarView(title: usage.windowLabelPrefix + "5-hour", window: usage.fiveHour, showResetCountdown: showResetCountdown),
                 UsageBarView(title: usage.windowLabelPrefix + "Weekly", window: usage.weekly, showResetCountdown: showResetCountdown, resetStyle: .weekday),
@@ -132,6 +133,14 @@ final class ProviderCardView: NSView {
                 label.font = .systemFont(ofSize: 11)
                 label.textColor = .secondaryLabelColor
                 bars.append(label)
+            }
+
+            if case let .stale(_, observedAt, message) = state {
+                let age = RelativeDateTimeFormatter().localizedString(for: observedAt, relativeTo: Date())
+                let label = NSTextField(wrappingLabelWithString: "Last successful reading \(age). \(message)")
+                label.font = .systemFont(ofSize: 11)
+                label.textColor = .secondaryLabelColor
+                bars.insert(label, at: 0)
             }
 
             let stack = NSStackView(views: bars)

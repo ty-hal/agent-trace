@@ -7,7 +7,9 @@ struct OpenCodeProvider: UsageProvider {
 
     func fetchUsage() async throws -> ProviderUsage {
         let key = try OpenCodeAuth.loadAPIKey()
-        return try await OpenCodeUsageAPI.fetch(apiKey: key).providerUsage
+        return try await fetchScopedUsage(credential: key) {
+            try await OpenCodeUsageAPI.fetch(apiKey: key).providerUsage
+        }
     }
 }
 
@@ -100,7 +102,9 @@ enum OpenCodeUsageAPI {
         case 401, 403:
             throw ProviderError.notSignedIn(cli: "opencode auth login")
         case 429:
-            throw ProviderError.message("Rate limited by OpenCode. Try again shortly.")
+            throw ProviderError.transient("Rate limited by OpenCode. Try again shortly.")
+        case 408, 500...599:
+            throw ProviderError.transient("OpenCode usage error: HTTP \(code)")
         default:
             throw ProviderError.message("OpenCode usage error: HTTP \(code)")
         }
