@@ -223,8 +223,10 @@ final class MenuViewController: NSViewController {
             footerParts.append("Keeping Mac awake")
         }
         if let updated = store.lastUpdated {
-            footerParts.append("Updated \(updated.formatted(date: .omitted, time: .shortened))")
-        } else {
+            footerParts.append("Last quota success \(updated.formatted(date: .abbreviated, time: .shortened))")
+        } else if store.lastAttempted != nil {
+            footerParts.append("No successful quota refresh yet")
+        } else if store.isRefreshing {
             footerParts.append("Updating…")
         }
         footerLabel.stringValue = footerParts.joined(separator: " · ")

@@ -28,6 +28,7 @@ struct ProviderUsage: Equatable, Sendable {
     var resetCredits: UsageResetCredits?
     var windowLabelPrefix = ""
     var modelFiveHour: [ScopedUsageWindow] = []
+    var credentialScope: Int?
 
     var fiveHourReached: Bool { (fiveHour?.usedPercent ?? 0) >= 100 }
 
@@ -59,13 +60,30 @@ enum ISO8601Timestamp {
 enum ProviderState: Equatable, Sendable {
     case loading
     case loaded(ProviderUsage)
+    case stale(ProviderUsage, observedAt: Date, message: String)
     case failed(String)
+
+    var displayedUsage: ProviderUsage? {
+        switch self {
+        case let .loaded(usage), let .stale(usage, _, _): usage
+        case .loading, .failed: nil
+        }
+    }
+
+    func afterFailure(_ message: String, credentialScope: Int?, observedAt: Date?) -> Self {
+        guard let credentialScope, let usage = displayedUsage,
+              usage.credentialScope == credentialScope, let observedAt else {
+            return .failed(message)
+        }
+        return .stale(usage, observedAt: observedAt, message: message)
+    }
 }
 
 enum ProviderError: LocalizedError {
     case notSignedIn(cli: String)
     case tokenExpired(cli: String)
     case message(String)
+    case transient(String)
 
     var errorDescription: String? {
         switch self {
@@ -73,7 +91,7 @@ enum ProviderError: LocalizedError {
             return "Not signed in. Run `\(cli)` to log in."
         case let .tokenExpired(cli):
             return "Session expired. Run `\(cli)` to refresh."
-        case let .message(text):
+        case let .message(text), let .transient(text):
             return text
         }
     }

@@ -24,14 +24,14 @@ enum CaptureSuite {
         let now = Date()
         let store = UsageStore.preview(
             states: [
-                "codex": .loaded(ProviderUsage(
+                "codex": .stale(ProviderUsage(
                     fiveHour: UsageWindow(usedPercent: 21, resetsAt: now.addingTimeInterval(4 * 3600 + 6 * 60)),
                     weekly: UsageWindow(usedPercent: 53, resetsAt: now.addingTimeInterval(4 * 86400 + 18 * 3600)),
                     planLabel: "Plus",
                     resetCredits: UsageResetCredits(
                         availableCount: 2,
                         expirations: [now.addingTimeInterval(3 * 86400), now.addingTimeInterval(10 * 86400)])
-                )),
+                ), observedAt: now.addingTimeInterval(-12 * 60), message: "The request timed out."),
                 "antigravity": .loaded(ProviderUsage(
                     fiveHour: UsageWindow(usedPercent: 8, resetsAt: now.addingTimeInterval(54 * 60)),
                     weekly: UsageWindow(usedPercent: 81, resetsAt: now.addingTimeInterval(2 * 86400 + 17 * 3600)),

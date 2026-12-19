@@ -23,8 +23,10 @@ struct ClaudeProvider: UsageProvider {
                 continue
             }
             do {
-                let usage = try await ClaudeUsageAPI.fetch(accessToken: creds.accessToken)
-                return usage.providerUsage(planLabel: creds.planLabel)
+                return try await fetchScopedUsage(credential: creds.accessToken) {
+                    let usage = try await ClaudeUsageAPI.fetch(accessToken: creds.accessToken)
+                    return usage.providerUsage(planLabel: creds.planLabel)
+                }
             } catch {
                 guard Self.allowsCredentialFallback(after: error) else {
                     throw error
@@ -46,8 +48,10 @@ struct ClaudeProvider: UsageProvider {
                 continue
             }
             do {
-                let usage = try await ClaudeUsageAPI.fetch(accessToken: creds.accessToken)
-                return usage.providerUsage(planLabel: creds.planLabel)
+                return try await fetchScopedUsage(credential: creds.accessToken) {
+                    let usage = try await ClaudeUsageAPI.fetch(accessToken: creds.accessToken)
+                    return usage.providerUsage(planLabel: creds.planLabel)
+                }
             } catch {
                 guard Self.allowsCredentialFallback(after: error) else { throw error }
                 lastError = error
@@ -378,7 +382,9 @@ enum ClaudeUsageAPI {
         case 401:
             throw ProviderError.tokenExpired(cli: "claude")
         case 429:
-            throw ProviderError.message("Rate limited by Anthropic. Try again shortly.")
+            throw ProviderError.transient("Rate limited by Anthropic. Try again shortly.")
+        case 408, 500...599:
+            throw ProviderError.transient("Claude usage error: HTTP \(code)")
         default:
             throw ProviderError.message("Claude usage error: HTTP \(code)")
         }

@@ -8,7 +8,9 @@ final class UsageStore {
     static let didChangeNotification = Notification.Name("AgentTraceUsageStoreDidChange")
 
     private(set) var states: [String: ProviderState] = [:]
-    private(set) var lastUpdated: Date?
+    var lastUpdated: Date? { observedAt.values.max() }
+    private(set) var lastAttempted: Date?
+    private var observedAt: [String: Date] = [:]
     private(set) var isRefreshing = false
 
     let providers = ProviderRegistry.all
@@ -25,7 +27,7 @@ final class UsageStore {
     static func preview(states: [String: ProviderState], lastUpdated: Date) -> UsageStore {
         let store = UsageStore()
         store.states = states
-        store.lastUpdated = lastUpdated
+        store.observedAt = states.compactMapValues { $0.displayedUsage == nil ? nil : lastUpdated }
         return store
     }
 
@@ -105,12 +107,11 @@ final class UsageStore {
     /// Non-forced refreshes are throttled to stay under Anthropic's rate limit.
     func refresh(force: Bool = false) async {
         guard !isRefreshing else { return }
-        if !force, let last = lastUpdated, Date().timeIntervalSince(last) < minimumRefreshInterval {
+        if !force, let last = lastAttempted, Date().timeIntervalSince(last) < minimumRefreshInterval {
             return
         }
         let activeProviders = providers.filter { AppSettings.shared.isVisible($0) }
         guard !activeProviders.isEmpty else {
-            lastUpdated = Date()
             notifyChanged()
             return
         }
@@ -121,23 +122,31 @@ final class UsageStore {
             notifyChanged()
         }
 
-        await withTaskGroup(of: (String, ProviderState).self) { group in
+        await withTaskGroup(of: (String, ProviderState, Int?).self) { group in
             for provider in activeProviders {
                 group.addTask {
                     do {
                         let usage = try await provider.fetchUsage()
-                        return (provider.id, .loaded(usage))
+                        return (provider.id, .loaded(usage), nil)
                     } catch {
                         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                        return (provider.id, .failed(message))
+                        return (provider.id, .failed(message), (error as? ScopedUsageFailure)?.credentialScope)
                     }
                 }
             }
-            for await (id, state) in group {
-                if states[id] != state { states[id] = state }
+            for await (id, state, scope) in group {
+                if case let .failed(message) = state {
+                    states[id] = states[id]?.afterFailure(
+                        message, credentialScope: scope, observedAt: observedAt[id]
+                    ) ?? state
+                    if case .failed = states[id] { observedAt[id] = nil }
+                } else {
+                    observedAt[id] = Date()
+                    states[id] = state
+                }
             }
         }
-        lastUpdated = Date()
+        lastAttempted = Date()
     }
 
     func state(for provider: any UsageProvider) -> ProviderState {
