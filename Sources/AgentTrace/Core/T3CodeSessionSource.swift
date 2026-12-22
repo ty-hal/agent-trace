@@ -140,15 +140,20 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 200)
 
+        let projectPathColumn = Self.tableHasColumn(db: db, table: "projection_projects", column: "workspace_root")
+            ? "p.workspace_root"
+            : "NULL"
         let cutoff = ISO8601Timestamp.string(from: Date().addingTimeInterval(-recentWindow))
         let sql = """
         SELECT
             t.thread_id,
             t.project_id,
             p.title,
+            \(projectPathColumn),
             t.title,
             COALESCE(t.provider_instance_id, t.default_provider),
             json_extract(t.payload_json, '$.modelSelection.model'),
+            json_extract(t.payload_json, '$.modelSelection.options'),
             json_extract(t.payload_json, '$.lineage.parentThreadId'),
             t.created_at,
             t.updated_at,
@@ -210,17 +215,20 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
             let projectName = rawProjectTitle.isEmpty
                 ? (projectID.isEmpty ? "Project" : String(projectID.prefix(8)))
                 : rawProjectTitle
-            let rawTitle = Self.columnText(statement, 3)
-            let providerRaw = Self.columnText(statement, 4)
-            let modelRaw = Self.columnText(statement, 5)
-            let parentThreadID = Self.columnText(statement, 6)
-            let createdAtRaw = Self.columnText(statement, 7)
-            let updatedAtRaw = Self.columnText(statement, 8)
-            let runIDRaw = Self.columnText(statement, 9)
-            let statusRaw = Self.columnText(statement, 10)
-            let waitingForInput = sqlite3_column_int(statement, 11) != 0
-            let contextUsedTokens = Self.columnInt(statement, 12)
-            let contextMaxTokens = Self.columnInt(statement, 13)
+            let projectPath = Self.columnText(statement, 3).nonBlank
+            let rawTitle = Self.columnText(statement, 4)
+            let providerRaw = Self.columnText(statement, 5)
+            let modelRaw = Self.columnText(statement, 6)
+            let modelOptionsJSON = Self.columnText(statement, 7)
+            let thinkingMode = Self.extractThinkingMode(fromOptionsJSON: modelOptionsJSON)
+            let parentThreadID = Self.columnText(statement, 8)
+            let createdAtRaw = Self.columnText(statement, 9)
+            let updatedAtRaw = Self.columnText(statement, 10)
+            let runIDRaw = Self.columnText(statement, 11)
+            let statusRaw = Self.columnText(statement, 12)
+            let waitingForInput = sqlite3_column_int(statement, 13) != 0
+            let contextUsedTokens = Self.columnInt(statement, 14)
+            let contextMaxTokens = Self.columnInt(statement, 15)
             let contextUsage = SessionContextUsage(
                 usedTokens: contextUsedTokens,
                 maxTokens: contextMaxTokens,
@@ -235,8 +243,10 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
                 id: threadID,
                 providerID: AgentSessionMapping.normalizeProviderID(providerRaw),
                 model: modelRaw.nonBlank,
+                thinkingMode: thinkingMode,
                 projectID: projectID,
                 projectName: projectName,
+                projectPath: projectPath,
                 title: rawTitle.nonBlank ?? "Untitled session",
                 state: AgentSessionMapping.state(status: statusRaw.nonBlank, waitingForInput: waitingForInput),
                 startedAt: ISO8601Timestamp.date(from: createdAtRaw),
@@ -265,6 +275,102 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         let dir = (dbPath as NSString).deletingLastPathComponent
         let envPath = (dir as NSString).appendingPathComponent("environment-id")
         return try? String(contentsOfFile: envPath, encoding: .utf8).nonBlank
+    }
+
+    /// Reads aggregate tool-call counts for a completed thread/run from `orchestration_v2_projection_turn_items`.
+    /// Called only on session completion (never during polling); returns `nil` if the DB is unavailable.
+    static func loadRunMetrics(
+        dbPath: String = defaultStateDatabasePath(),
+        threadID: String,
+        runID: String?
+    ) -> SessionRunMetrics? {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return nil
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 200)
+
+        let sql = """
+        SELECT
+            type,
+            CASE WHEN json_valid(payload_json) THEN COALESCE(json_extract(payload_json, '$.command'), json_extract(payload_json, '$.input')) ELSE NULL END,
+            CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.toolName') ELSE NULL END
+        FROM orchestration_v2_projection_turn_items
+        WHERE thread_id = ?1
+          AND (?2 IS NULL OR run_id = ?2)
+          AND type IN ('command_execution', 'dynamic_tool', 'file_change', 'file_search', 'web_search', 'subagent', 'compaction')
+        """
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            return nil
+        }
+        defer { sqlite3_finalize(statement) }
+
+        let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(statement, 1, threadID, -1, SQLITE_TRANSIENT)
+        if let runID, !runID.isEmpty {
+            sqlite3_bind_text(statement, 2, runID, -1, SQLITE_TRANSIENT)
+        } else {
+            sqlite3_bind_null(statement, 2)
+        }
+
+        var toolCalls = 0
+        var commandCalls = 0
+        var codegraphCalls = 0
+        var rtkCalls = 0
+        var readCalls = 0
+        var editCalls = 0
+        var subagentCalls = 0
+        var compactions = 0
+
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let itemType = columnText(statement, 0)
+            let command = columnText(statement, 1).lowercased()
+            let toolName = columnText(statement, 2).lowercased()
+
+            switch itemType {
+            case "command_execution":
+                toolCalls += 1
+                commandCalls += 1
+                if command.contains("codegraph") { codegraphCalls += 1 }
+                if command.contains("rtk") { rtkCalls += 1 }
+            case "dynamic_tool":
+                toolCalls += 1
+                if toolName == "read" || toolName == "read_file" || toolName == "view_file" {
+                    readCalls += 1
+                } else if toolName == "edit" || toolName == "write" || toolName == "edit_file" || toolName == "write_file" {
+                    editCalls += 1
+                }
+            case "file_change":
+                toolCalls += 1
+                editCalls += 1
+            case "file_search":
+                toolCalls += 1
+                readCalls += 1
+            case "web_search":
+                toolCalls += 1
+            case "subagent":
+                subagentCalls += 1
+            case "compaction":
+                compactions += 1
+            default:
+                break
+            }
+        }
+
+        return SessionRunMetrics(
+            toolCalls: toolCalls,
+            commandCalls: commandCalls,
+            codegraphCalls: codegraphCalls,
+            rtkCalls: rtkCalls,
+            readCalls: readCalls,
+            editCalls: editCalls,
+            subagentCalls: subagentCalls,
+            compactions: compactions
+        )
     }
 
     enum ProcessError: Error {
@@ -325,6 +431,38 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private static func extractThinkingMode(fromOptionsJSON raw: String) -> String? {
+        guard !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let items = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]]
+        else {
+            return nil
+        }
+        let keys: Set<String> = ["thought_level", "reasoning_effort", "reasoningEffort", "thinking_level", "thinking"]
+        for item in items {
+            if let id = item["id"] as? String, keys.contains(id),
+               let value = item["value"] as? String, !value.isEmpty
+            {
+                return value
+            }
+        }
+        return nil
+    }
+
+    private static func tableHasColumn(db: OpaquePointer, table: String, column: String) -> Bool {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA table_info(\(table))", -1, &statement, nil) == SQLITE_OK,
+              let statement
+        else {
+            return false
+        }
+        defer { sqlite3_finalize(statement) }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            if columnText(statement, 1) == column { return true }
+        }
+        return false
     }
 
     private static func columnText(_ statement: OpaquePointer, _ index: Int32) -> String {

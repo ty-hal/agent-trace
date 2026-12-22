@@ -1,30 +1,49 @@
 import AppKit
 
+enum MenuTab: Int {
+    case usage = 0
+    case config = 1
+    case access = 2
+}
+
 @MainActor
 final class MenuViewController: NSViewController {
     private let store: UsageStore
     private let sessionStore: SessionStore
+    private let configStore: ConfigStore
+    private let accessStore: AccessAuditStore
     private let settings: AppSettings
     private let onOpenSettings: () -> Void
     private let onSelectSession: ((AgentSession) -> Void)?
     private var observers: [NSObjectProtocol] = []
+    private var activeTab: MenuTab
+    private var lastLaidOutTab: MenuTab?
 
     private let contentStack = NSStackView()
+    private let tabControl = NSSegmentedControl(labels: ["Usage", "Config", "Access"], trackingMode: .selectOne, target: nil, action: nil)
     private let sessionsContainer = NSStackView()
     private let cardsContainer = NSStackView()
+    private var configTabView: ConfigTabView?
+    private var accessTabView: AccessTabView?
     private let refreshButton = PointerButton()
     private let footerLabel = NSTextField(labelWithString: "")
 
     init(
         store: UsageStore,
         sessionStore: SessionStore? = nil,
+        configStore: ConfigStore? = nil,
+        accessStore: AccessAuditStore? = nil,
         settings: AppSettings? = nil,
+        initialTab: MenuTab = .usage,
         onOpenSettings: @escaping () -> Void = {},
         onSelectSession: ((AgentSession) -> Void)? = nil
     ) {
         self.store = store
         self.sessionStore = sessionStore ?? .shared
+        self.configStore = configStore ?? .shared
+        self.accessStore = accessStore ?? .shared
         self.settings = settings ?? .shared
+        self.activeTab = initialTab
         self.onOpenSettings = onOpenSettings
         self.onSelectSession = onSelectSession
         super.init(nibName: nil, bundle: nil)
@@ -99,11 +118,19 @@ final class MenuViewController: NSViewController {
         footer.spacing = 8
         footer.translatesAutoresizingMaskIntoConstraints = false
 
+        tabControl.controlSize = .small
+        tabControl.segmentDistribution = .fillEqually
+        tabControl.selectedSegment = activeTab.rawValue
+        tabControl.target = self
+        tabControl.action = #selector(handleTabChange(_:))
+        tabControl.translatesAutoresizingMaskIntoConstraints = false
+
         contentStack.orientation = .vertical
         contentStack.alignment = .leading
         contentStack.spacing = 12
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.addArrangedSubview(header)
+        contentStack.addArrangedSubview(tabControl)
         contentStack.addArrangedSubview(sessionsContainer)
         contentStack.addArrangedSubview(cardsContainer)
         contentStack.addArrangedSubview(divider)
@@ -118,6 +145,7 @@ final class MenuViewController: NSViewController {
             contentStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
             contentStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             header.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            tabControl.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             sessionsContainer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             cardsContainer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             divider.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
@@ -137,6 +165,12 @@ final class MenuViewController: NSViewController {
             await store.refresh()
             await sessionStore.refresh()
         }
+        if configStore.lastScanned == nil {
+            configStore.scan()
+        }
+        if accessStore.lastScanned == nil {
+            accessStore.scan()
+        }
     }
 
     override func viewDidDisappear() {
@@ -146,21 +180,44 @@ final class MenuViewController: NSViewController {
 
     private func observeChanges() {
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: UsageStore.didChangeNotification, object: store, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadContent() }
+        let usageHandler: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.activeTab == .usage {
+                    self.reloadContent()
+                } else {
+                    self.updateFooter()
+                }
+            }
+        }
+        observers.append(center.addObserver(forName: UsageStore.didChangeNotification, object: store, queue: .main, using: usageHandler))
+        observers.append(center.addObserver(forName: SessionStore.didChangeNotification, object: sessionStore, queue: .main, using: usageHandler))
+        observers.append(center.addObserver(forName: AppSettings.didChangeNotification, object: settings, queue: .main, using: usageHandler))
+        observers.append(center.addObserver(forName: AppSettings.dismissedSessionsChangedNotification, object: settings, queue: .main, using: usageHandler))
+        observers.append(center.addObserver(forName: PowerAssertionManager.didChangeNotification, object: nil, queue: .main, using: usageHandler))
+        observers.append(center.addObserver(forName: ConfigStore.didChangeNotification, object: configStore, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.activeTab == .config else { return }
+                self.reloadContent()
+            }
         })
-        observers.append(center.addObserver(forName: SessionStore.didChangeNotification, object: sessionStore, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadContent() }
+        observers.append(center.addObserver(forName: AccessAuditStore.didChangeNotification, object: accessStore, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.activeTab == .access else { return }
+                self.reloadContent()
+            }
         })
-        observers.append(center.addObserver(forName: AppSettings.didChangeNotification, object: settings, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadContent() }
-        })
-        observers.append(center.addObserver(forName: AppSettings.dismissedSessionsChangedNotification, object: settings, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadContent() }
-        })
-        observers.append(center.addObserver(forName: PowerAssertionManager.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadContent() }
-        })
+    }
+
+    @objc private func handleTabChange(_ sender: NSSegmentedControl) {
+        guard let tab = MenuTab(rawValue: sender.selectedSegment) else { return }
+        activeTab = tab
+        if tab == .config {
+            configStore.scan()
+        } else if tab == .access {
+            accessStore.scan()
+        }
+        reloadContent()
     }
 
     func reloadContent() {
@@ -173,7 +230,27 @@ final class MenuViewController: NSViewController {
             subview.removeFromSuperview()
         }
 
-        if settings.sessionMonitoringEnabled {
+        let isUsage = activeTab == .usage
+        let tabChanged = lastLaidOutTab != activeTab
+        lastLaidOutTab = activeTab
+        var tabContentChanged = tabChanged || isUsage
+
+        if activeTab == .config {
+            let tabView = ensureConfigTabView()
+            tabView.isHidden = false
+            accessTabView?.isHidden = true
+            tabContentChanged = tabView.reload() || tabChanged
+        } else if activeTab == .access {
+            let tabView = ensureAccessTabView()
+            tabView.isHidden = false
+            configTabView?.isHidden = true
+            tabContentChanged = tabView.reload() || tabChanged
+        } else {
+            configTabView?.isHidden = true
+            accessTabView?.isHidden = true
+        }
+
+        if isUsage && settings.sessionMonitoringEnabled {
             let allActive = sessionStore.activeSessions
             let hiddenCount = allActive.filter { settings.isSessionDismissed($0.id) }.count
             let listed = allActive.filter { !settings.isSessionDismissed($0.id) }
@@ -197,26 +274,70 @@ final class MenuViewController: NSViewController {
             sessionsContainer.isHidden = true
         }
 
-        let visibleProviders = store.providers.filter { settings.isVisible($0) }
-        if visibleProviders.isEmpty {
-            let emptyLabel = NSTextField(wrappingLabelWithString: "All providers hidden — enable them in Settings.")
-            emptyLabel.font = .systemFont(ofSize: 12)
-            emptyLabel.textColor = .secondaryLabelColor
-            emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-            cardsContainer.addArrangedSubview(emptyLabel)
-            emptyLabel.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
-        } else {
-            for provider in visibleProviders {
-                let card = ProviderCardView(
-                    provider: provider,
-                    state: store.state(for: provider),
-                    showResetCountdown: settings.showResetCountdown
-                )
-                cardsContainer.addArrangedSubview(card)
-                card.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
+        cardsContainer.isHidden = !isUsage
+        if isUsage {
+            let visibleProviders = store.providers.filter { settings.isVisible($0) }
+            if visibleProviders.isEmpty {
+                let emptyLabel = NSTextField(wrappingLabelWithString: "All providers hidden — enable them in Settings.")
+                emptyLabel.font = .systemFont(ofSize: 12)
+                emptyLabel.textColor = .secondaryLabelColor
+                emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+                cardsContainer.addArrangedSubview(emptyLabel)
+                emptyLabel.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
+            } else {
+                for provider in visibleProviders {
+                    let card = ProviderCardView(
+                        provider: provider,
+                        state: store.state(for: provider),
+                        showResetCountdown: settings.showResetCountdown
+                    )
+                    cardsContainer.addArrangedSubview(card)
+                    card.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
+                }
             }
         }
 
+        updateFooter()
+
+        if tabContentChanged {
+            view.layoutSubtreeIfNeeded()
+            preferredContentSize = view.fittingSize
+        }
+    }
+
+    private func ensureConfigTabView() -> ConfigTabView {
+        if let existing = configTabView { return existing }
+        let tabView = ConfigTabView(store: configStore)
+        tabView.translatesAutoresizingMaskIntoConstraints = false
+        tabView.onHeightChanged = { [weak self] in
+            guard let self else { return }
+            self.view.layoutSubtreeIfNeeded()
+            self.preferredContentSize = self.view.fittingSize
+        }
+        let insertIndex = max(0, contentStack.arrangedSubviews.count - 2)
+        contentStack.insertArrangedSubview(tabView, at: insertIndex)
+        tabView.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        configTabView = tabView
+        return tabView
+    }
+
+    private func ensureAccessTabView() -> AccessTabView {
+        if let existing = accessTabView { return existing }
+        let tabView = AccessTabView(store: accessStore)
+        tabView.translatesAutoresizingMaskIntoConstraints = false
+        tabView.onHeightChanged = { [weak self] in
+            guard let self else { return }
+            self.view.layoutSubtreeIfNeeded()
+            self.preferredContentSize = self.view.fittingSize
+        }
+        let insertIndex = max(0, contentStack.arrangedSubviews.count - 2)
+        contentStack.insertArrangedSubview(tabView, at: insertIndex)
+        tabView.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        accessTabView = tabView
+        return tabView
+    }
+
+    private func updateFooter() {
         refreshButton.isEnabled = !store.isRefreshing && !sessionStore.isRefreshing
         var footerParts: [String] = []
         if PowerAssertionManager.shared.isHolding {
@@ -230,9 +351,6 @@ final class MenuViewController: NSViewController {
             footerParts.append("Updating…")
         }
         footerLabel.stringValue = footerParts.joined(separator: " · ")
-
-        view.layoutSubtreeIfNeeded()
-        preferredContentSize = view.fittingSize
     }
 
     private func handleSessionSelect(_ session: AgentSession) {

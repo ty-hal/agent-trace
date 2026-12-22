@@ -35,7 +35,25 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
                 usageStore: UsageStore.shared
             )
         }
+        NotificationCenter.default.addObserver(
+            forName: SessionStore.didChangeNotification,
+            object: SessionStore.shared,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                SessionAuditLogger.shared.observeActiveSessions(
+                    SessionStore.shared.sessions,
+                    sessionStore: SessionStore.shared,
+                    usageStore: UsageStore.shared
+                )
+            }
+        }
         PowerAssertionManager.shared.start(sessionStore: SessionStore.shared)
+        ConfigStore.shared.scan()
+        AccessAuditStore.shared.scan()
+        AccessAuditStore.shared.startWatching {
+            ConfigStore.shared.scan()
+        }
     }
 
     private func setupStatusItem() {
