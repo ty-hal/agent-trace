@@ -9,6 +9,7 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
     private var observers: [NSObjectProtocol] = []
 
     static func main() {
+        if UsageCLI.runIfRequested() { return }
         let app = NSApplication.shared
         let delegate = AgentTraceApp()
         app.delegate = delegate

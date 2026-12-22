@@ -21,24 +21,33 @@ struct AntigravityProvider: UsageProvider {
         }
 
         let stdout = Pipe()
+        let stderr = Pipe()
         let process = Process()
         process.executableURL = executable
         process.arguments = ["usage", "--json"]
+        process.environment = sanitizedEnvironment()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = stdout
-        process.standardError = FileHandle.nullDevice
+        process.standardError = stderr
 
         final class DataBox: @unchecked Sendable { var data = Data() }
-        let box = DataBox()
-        let drained = DispatchSemaphore(value: 0)
+        let stdoutBox = DataBox()
+        let stderrBox = DataBox()
+        let drained = DispatchGroup()
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
         try process.run()
 
-        // Drain stdout concurrently so large output never deadlocks the pipe buffer.
+        // Drain stdout and stderr concurrently so large output never deadlocks the pipe buffer.
+        drained.enter()
         DispatchQueue.global(qos: .utility).async {
-            box.data = stdout.fileHandleForReading.readDataToEndOfFile()
-            drained.signal()
+            stdoutBox.data = stdout.fileHandleForReading.readDataToEndOfFile()
+            drained.leave()
+        }
+        drained.enter()
+        DispatchQueue.global(qos: .utility).async {
+            stderrBox.data = readBounded(stderr.fileHandleForReading, limit: 4096)
+            drained.leave()
         }
 
         guard finished.wait(timeout: .now() + 15) == .success else {
@@ -47,9 +56,40 @@ struct AntigravityProvider: UsageProvider {
         }
         _ = drained.wait(timeout: .now() + 2)
         guard process.terminationStatus == 0 else {
-            throw ProviderError.message("Could not read Antigravity quotas. Check agy usage in Terminal.")
+            throw ProviderError.message(failureMessage(stderr: stderrBox.data))
         }
-        return try parseUsage(box.data)
+        return try parseUsage(stdoutBox.data)
+    }
+
+    static func sanitizedEnvironment(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        environment.filter { key, _ in
+            key != "AGY_CLI_FORCE_FILE_TOKEN_STORAGE" &&
+                key != "AGY_ACP_FORCE_FILE_STORAGE" &&
+                key != "GEMINI_HOME" &&
+                !key.hasPrefix("ANTIGRAVITY_")
+        }
+    }
+
+    static func failureMessage(stderr: Data) -> String {
+        let text = String(decoding: stderr, as: UTF8.self)
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.localizedCaseInsensitiveContains("sign in") {
+            return "Antigravity is signed out. Run agy in Terminal to sign in."
+        }
+        return "Could not read Antigravity quotas. Check agy usage in Terminal."
+    }
+
+    private static func readBounded(_ handle: FileHandle, limit: Int) -> Data {
+        var result = Data()
+        while true {
+            let chunk = handle.availableData
+            if chunk.isEmpty { break }
+            if result.count < limit {
+                result.append(chunk.prefix(limit - result.count))
+            }
+        }
+        return result
     }
 
     static func parseUsage(_ data: Data) throws -> ProviderUsage {

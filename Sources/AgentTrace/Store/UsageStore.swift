@@ -147,6 +147,7 @@ final class UsageStore {
             }
         }
         lastAttempted = Date()
+        UsageCLI.writeCachedSummary(store: self, settings: AppSettings.shared)
     }
 
     func state(for provider: any UsageProvider) -> ProviderState {
