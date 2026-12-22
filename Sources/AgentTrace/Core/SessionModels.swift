@@ -50,12 +50,25 @@ struct SessionContextUsage: Equatable, Sendable {
     }
 }
 
+struct SessionRunMetrics: Equatable, Sendable {
+    let toolCalls: Int
+    let commandCalls: Int
+    let codegraphCalls: Int
+    let rtkCalls: Int
+    let readCalls: Int
+    let editCalls: Int
+    let subagentCalls: Int
+    let compactions: Int
+}
+
 struct AgentSession: Identifiable, Equatable, Sendable {
     let id: String
     let providerID: String
     let model: String?
+    var thinkingMode: String? = nil
     let projectID: String
     let projectName: String
+    var projectPath: String? = nil
     let title: String
     let state: AgentSessionState
     let startedAt: Date?

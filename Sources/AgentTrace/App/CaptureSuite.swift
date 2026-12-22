@@ -94,9 +94,98 @@ enum CaptureSuite {
             AppSettings.shared.sessionMonitoringEnabled = prevMonitoring
         }
 
-        // 1. Popover
+        // 1. Popover (Usage tab)
         let menuController = MenuViewController(store: store, sessionStore: sessionStore)
         try renderPNG(menuController.view, width: 320, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent("popover.png"))
+
+        // 1b. Popover (Config tab)
+        let previewConfigs = ConfigStore.preview(items: [
+            ConfigItem(
+                id: "claude-instructions",
+                tool: .claude,
+                category: .instructions,
+                title: "CLAUDE.md",
+                subtitle: "~/.claude/CLAUDE.md",
+                fileURL: URL(fileURLWithPath: "/Users/example/.claude/CLAUDE.md"),
+                previewLines: "# Global Claude Rules\nPrefer concise responses and run tests."
+            ),
+            ConfigItem(
+                id: "codex-agents",
+                tool: .codex,
+                category: .instructions,
+                title: "AGENTS.md",
+                subtitle: "~/.codex/AGENTS.md",
+                fileURL: URL(fileURLWithPath: "/Users/example/.codex/AGENTS.md"),
+                previewLines: "## Goal\nMinimize tokens, maximize correctness."
+            ),
+            ConfigItem(
+                id: "gemini-skill",
+                tool: .gemini,
+                category: .skills,
+                title: "codebase-audit",
+                subtitle: "~/.gemini/config/skills/codebase-audit/SKILL.md",
+                fileURL: URL(fileURLWithPath: "/Users/example/.gemini/config/skills/codebase-audit/SKILL.md"),
+                previewLines: "Run an extensive repository-wide engineering audit."
+            ),
+            ConfigItem(
+                id: "claude-mcp",
+                tool: .claude,
+                category: .mcp,
+                title: "github",
+                subtitle: "npx -y @modelcontextprotocol/server-github",
+                fileURL: URL(fileURLWithPath: "/Users/example/.claude/settings.json"),
+                previewLines: "MCP server configured in ~/.claude/settings.json"
+            ),
+        ])
+        let configController = MenuViewController(store: store, sessionStore: sessionStore, configStore: previewConfigs, initialTab: .config)
+        try renderPNG(configController.view, width: 320, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent("popover-config.png"))
+
+        // 1c. Popover (Access tab)
+        let previewAccess = AccessAuditStore.preview(grants: [
+            AccessGrant(
+                id: "claude-bash-wildcard",
+                tool: .claude,
+                kind: .permission,
+                risk: .high,
+                title: "Allow: Bash(*)",
+                explanation: "Unrestricted shell command execution without prompting.",
+                fileURL: URL(fileURLWithPath: "/Users/example/.claude/settings.json"),
+                revokeAction: .removeJSONArrayEntry(
+                    fileURL: URL(fileURLWithPath: "/Users/example/.claude/settings.json"),
+                    keyPath: ["permissions", "allow"],
+                    value: "Bash(*)"
+                )
+            ),
+            AccessGrant(
+                id: "claude-mcp-github",
+                tool: .claude,
+                kind: .mcpServer,
+                risk: .high,
+                title: "MCP: github",
+                explanation: "MCP server has environment credentials (GITHUB_TOKEN).",
+                fileURL: URL(fileURLWithPath: "/Users/example/.claude/settings.json"),
+                revokeAction: .removeJSONObjectKey(
+                    fileURL: URL(fileURLWithPath: "/Users/example/.claude/settings.json"),
+                    keyPath: ["mcpServers"],
+                    key: "github"
+                )
+            ),
+            AccessGrant(
+                id: "codex-mcp-local",
+                tool: .codex,
+                kind: .mcpServer,
+                risk: .medium,
+                title: "MCP: local",
+                explanation: "Configured MCP server in ~/.codex/config.toml.",
+                fileURL: URL(fileURLWithPath: "/Users/example/.codex/config.toml"),
+                revokeAction: .removeTOMLSection(
+                    fileURL: URL(fileURLWithPath: "/Users/example/.codex/config.toml"),
+                    sectionHeader: "mcp_servers.local"
+                )
+            ),
+        ], undoCount: 1)
+        let accessController = MenuViewController(store: store, sessionStore: sessionStore, accessStore: previewAccess, initialTab: .access)
+        try renderPNG(accessController.view, width: 320, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent("popover-access.png"))
 
         // 2. Menu bar strip
         let tokens = [

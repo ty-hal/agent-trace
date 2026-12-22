@@ -15,48 +15,59 @@ final class SessionAuditLogger {
         let threadID: String
         let provider: String
         let model: String?
+        let thinkingMode: String?
         let project: String
         let subagent: Bool
         let outcome: String
         let durationSeconds: Int?
-        let fiveHourBefore: Double?
-        let fiveHourAfter: Double?
-        let fiveHourDelta: Double?
-        let weeklyBefore: Double?
-        let weeklyAfter: Double?
-        let weeklyDelta: Double?
         let concurrent: Int
         let rtkPipeline: String?
+        let hasCodegraphIndex: Bool?
+        let contextTokensUsed: Int?
+        let contextTokensMax: Int?
+        let toolCalls: Int?
+        let commandCalls: Int?
+        let codegraphCalls: Int?
+        let rtkCalls: Int?
+        let readCalls: Int?
+        let editCalls: Int?
+        let subagentCalls: Int?
+        let compactions: Int?
 
         enum CodingKeys: String, CodingKey {
             case ts
             case threadID = "thread_id"
             case provider
             case model
+            case thinkingMode = "thinking_mode"
             case project
             case subagent
             case outcome
             case durationSeconds = "duration_s"
-            case fiveHourBefore = "five_hour_before"
-            case fiveHourAfter = "five_hour_after"
-            case fiveHourDelta = "five_hour_delta"
-            case weeklyBefore = "weekly_before"
-            case weeklyAfter = "weekly_after"
-            case weeklyDelta = "weekly_delta"
             case concurrent
             case rtkPipeline = "rtk_pipeline"
+            case hasCodegraphIndex = "has_codegraph_index"
+            case contextTokensUsed = "context_tokens_used"
+            case contextTokensMax = "context_tokens_max"
+            case toolCalls = "tool_calls"
+            case commandCalls = "command_calls"
+            case codegraphCalls = "codegraph_calls"
+            case rtkCalls = "rtk_calls"
+            case readCalls = "read_calls"
+            case editCalls = "edit_calls"
+            case subagentCalls = "subagent_calls"
+            case compactions
         }
     }
 
     private struct StartSnapshot {
         let recordedAt: Date
-        let fiveHour: Double?
-        let weekly: Double?
         let concurrent: Int
     }
 
     let logURL: URL
     private let rtkPipelineURL: URL
+    private let runMetricsLoader: (String, String?) -> SessionRunMetrics?
     private let maxLogBytes: UInt64 = 5 * 1024 * 1024 // 5 MB rotation cap
     private let staleTTL: TimeInterval = 24 * 60 * 60
     private var starts: [String: StartSnapshot] = [:]
@@ -67,7 +78,13 @@ final class SessionAuditLogger {
         return enc
     }()
 
-    init(logURL: URL? = nil, rtkPipelineURL: URL? = nil) {
+    init(
+        logURL: URL? = nil,
+        rtkPipelineURL: URL? = nil,
+        runMetricsLoader: @escaping (String, String?) -> SessionRunMetrics? = { threadID, runID in
+            T3CodeSessionSource.loadRunMetrics(threadID: threadID, runID: runID)
+        }
+    ) {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
         let legacyDirectory = appSupport.appendingPathComponent("Runway", isDirectory: true)
@@ -78,6 +95,29 @@ final class SessionAuditLogger {
         self.rtkPipelineURL = rtkPipelineURL ?? appSupport
             .appendingPathComponent("rtk", isDirectory: true)
             .appendingPathComponent("pipeline.toml")
+        self.runMetricsLoader = runMetricsLoader
+    }
+
+    /// Captures baseline quota snapshots for active sessions so completion entries always have before/delta values.
+    func observeActiveSessions(
+        _ sessions: [AgentSession],
+        sessionStore: SessionStore,
+        usageStore: UsageStore,
+        enabled: Bool? = nil,
+        now: Date = Date()
+    ) {
+        let isEnabled = enabled ?? AppSettings.shared.sessionAuditLogEnabled
+        guard isEnabled, !sessions.isEmpty else { return }
+        pruneStaleStarts(now: now)
+
+        for session in sessions where session.state == .working || session.state == .waitingForInput {
+            guard starts[session.id] == nil else { continue }
+            let concurrent = max(1, sessionStore.activeCount(for: session.providerID))
+            starts[session.id] = StartSnapshot(
+                recordedAt: session.startedAt ?? now,
+                concurrent: concurrent
+            )
+        }
     }
 
     func record(
@@ -92,16 +132,13 @@ final class SessionAuditLogger {
         pruneStaleStarts(now: now)
 
         for session in transitions {
-            let quota = currentQuota(for: session.providerID, usageStore: usageStore)
             let concurrent = max(1, sessionStore.activeCount(for: session.providerID))
 
             switch session.state {
-            case .working:
+            case .working, .waitingForInput:
                 if starts[session.id] == nil {
                     starts[session.id] = StartSnapshot(
                         recordedAt: session.startedAt ?? now,
-                        fiveHour: quota.fiveHour,
-                        weekly: quota.weekly,
                         concurrent: concurrent
                     )
                 }
@@ -110,26 +147,37 @@ final class SessionAuditLogger {
                 let startTime = start?.recordedAt ?? session.startedAt
                 let endTime = session.updatedAt ?? now
                 let duration = startTime.map { max(0, Int(endTime.timeIntervalSince($0).rounded())) }
+                let metrics = runMetricsLoader(session.id, session.latestRunID)
+                let hasCodegraphIndex: Bool? = session.projectPath.map { path in
+                    let dbPath = (path as NSString).appendingPathComponent(".codegraph/codegraph.db")
+                    return FileManager.default.fileExists(atPath: dbPath)
+                }
                 let entry = Entry(
                     ts: ISO8601Timestamp.string(from: now),
                     threadID: session.id,
                     provider: session.providerID,
                     model: session.model,
+                    thinkingMode: session.thinkingMode,
                     project: session.projectName,
                     subagent: session.isSubagent,
                     outcome: session.state.rawValue,
                     durationSeconds: duration,
-                    fiveHourBefore: start?.fiveHour,
-                    fiveHourAfter: quota.fiveHour,
-                    fiveHourDelta: delta(from: start?.fiveHour, to: quota.fiveHour),
-                    weeklyBefore: start?.weekly,
-                    weeklyAfter: quota.weekly,
-                    weeklyDelta: delta(from: start?.weekly, to: quota.weekly),
                     concurrent: max(start?.concurrent ?? 1, concurrent),
-                    rtkPipeline: readActiveRTKPipelineName()
+                    rtkPipeline: readActiveRTKPipelineName(),
+                    hasCodegraphIndex: hasCodegraphIndex,
+                    contextTokensUsed: session.contextUsage?.usedTokens,
+                    contextTokensMax: session.contextUsage?.maxTokens,
+                    toolCalls: metrics?.toolCalls,
+                    commandCalls: metrics?.commandCalls,
+                    codegraphCalls: metrics?.codegraphCalls,
+                    rtkCalls: metrics?.rtkCalls,
+                    readCalls: metrics?.readCalls,
+                    editCalls: metrics?.editCalls,
+                    subagentCalls: metrics?.subagentCalls,
+                    compactions: metrics?.compactions
                 )
                 append(entry)
-            case .waitingForInput, .unknown:
+            case .unknown:
                 break
             }
         }
@@ -156,21 +204,6 @@ final class SessionAuditLogger {
             }
         }
         return "rtk:default"
-    }
-
-    private func currentQuota(for providerID: String, usageStore: UsageStore) -> (fiveHour: Double?, weekly: Double?) {
-        guard let provider = usageStore.providers.first(where: { $0.id == providerID }),
-              case let .loaded(usage) = usageStore.state(for: provider)
-        else {
-            return (nil, nil)
-        }
-        return (usage.fiveHour?.usedPercent, usage.weekly?.usedPercent)
-    }
-
-    private func delta(from before: Double?, to after: Double?) -> Double? {
-        guard let before, let after else { return nil }
-        let diff = after - before
-        return diff >= 0 ? (diff * 100).rounded() / 100 : nil
     }
 
     private func pruneStaleStarts(now: Date) {
