@@ -161,11 +161,15 @@ final class ProviderCardView: NSView {
 
         case let .failed(message):
             let icon = NSImageView()
-            if let sym = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil) {
+            let symbolConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+            if let sym = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: nil)?
+                .withSymbolConfiguration(symbolConfig) {
                 icon.image = sym
             }
             icon.contentTintColor = .secondaryLabelColor
             icon.translatesAutoresizingMaskIntoConstraints = false
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+            icon.setContentCompressionResistancePriority(.required, for: .horizontal)
 
             let label = NSTextField(wrappingLabelWithString: message)
             label.font = .systemFont(ofSize: 12)
@@ -179,7 +183,10 @@ final class ProviderCardView: NSView {
             row.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(row)
             NSLayoutConstraint.activate([
-                row.topAnchor.constraint(equalTo: container.topAnchor, constant: 2),
+                icon.widthAnchor.constraint(equalToConstant: 14),
+                icon.heightAnchor.constraint(equalToConstant: 14),
+                icon.topAnchor.constraint(equalTo: label.topAnchor, constant: 1),
+                row.topAnchor.constraint(equalTo: container.topAnchor),
                 row.leadingAnchor.constraint(equalTo: container.leadingAnchor),
                 row.trailingAnchor.constraint(equalTo: container.trailingAnchor),
                 row.bottomAnchor.constraint(equalTo: container.bottomAnchor),

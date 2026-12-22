@@ -194,7 +194,7 @@ private final class SessionRowView: NSView {
         var constraints: [NSLayoutConstraint] = [
             heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
 
-            logo.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            logo.leadingAnchor.constraint(equalTo: leadingAnchor),
             logo.centerYAnchor.constraint(equalTo: centerYAnchor),
 
             textStack.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 8),
@@ -202,13 +202,13 @@ private final class SessionRowView: NSView {
             textStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
             textStack.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -10),
 
-            badge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            badge.trailingAnchor.constraint(equalTo: trailingAnchor),
             badge.centerYAnchor.constraint(equalTo: centerYAnchor),
         ]
 
         if let dismissButton {
             constraints.append(contentsOf: [
-                dismissButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+                dismissButton.trailingAnchor.constraint(equalTo: trailingAnchor),
                 dismissButton.centerYAnchor.constraint(equalTo: centerYAnchor),
                 dismissButton.widthAnchor.constraint(equalToConstant: 20),
                 dismissButton.heightAnchor.constraint(equalToConstant: 20),

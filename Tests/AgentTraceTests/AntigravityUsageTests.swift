@@ -37,4 +37,32 @@ struct AntigravityUsageTests {
     @Test func testDoesNotTreatFailedCommandAsQuotaData() {
         #expect(throws: (any Error).self) { try AntigravityProvider.parseUsage(Data(#"{"status":"ERROR"}"#.utf8)) }
     }
+
+    @Test func testSanitizedEnvironmentStripsHarnessOverrides() {
+        let env = AntigravityProvider.sanitizedEnvironment([
+            "HOME": "/Users/test",
+            "PATH": "/usr/bin:/bin",
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+            "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1",
+            "AGY_ACP_FORCE_FILE_STORAGE": "1",
+            "GEMINI_HOME": "/tmp/gemini",
+            "ANTIGRAVITY_AGENT": "1",
+            "ANTIGRAVITY_LS_ADDRESS": "localhost:1234",
+        ])
+
+        #expect(env == [
+            "HOME": "/Users/test",
+            "PATH": "/usr/bin:/bin",
+            "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
+        ])
+    }
+
+    @Test func testFailureMessageDetectsSignInError() {
+        let signIn = Data("\rError: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n".utf8)
+        #expect(AntigravityProvider.failureMessage(stderr: signIn) == "Antigravity is signed out. Run agy in Terminal to sign in.")
+
+        let other = Data("unexpected failure".utf8)
+        #expect(AntigravityProvider.failureMessage(stderr: other) == "Could not read Antigravity quotas. Check agy usage in Terminal.")
+        #expect(AntigravityProvider.failureMessage(stderr: Data()) == "Could not read Antigravity quotas. Check agy usage in Terminal.")
+    }
 }
