@@ -1,18 +1,34 @@
 import Foundation
 
 struct CodexProvider: UsageProvider {
-    let id = "codex"
-    let displayName = "Codex"
+    let id: String
+    let displayName: String
     let logoResource = "codex"
+    let homeDirectory: URL?
+
+    init(
+        id: String = "codex",
+        displayName: String = "Codex",
+        homeDirectory: URL? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.homeDirectory = homeDirectory
+    }
+
+    var identity: (accountID: String?, email: String?)? {
+        CodexAuth.identity(in: homeDirectory)
+    }
 
     func fetchUsage() async throws -> ProviderUsage {
-        var creds = try CodexAuth.load()
+        let homeURL = homeDirectory ?? CodexAuth.homeURL()
+        var creds = try CodexAuth.load(from: homeURL)
         do {
             return try await fetchScopedUsage(credential: creds.accessToken) {
                 try await Self.fetch(with: creds)
             }
         } catch ProviderError.tokenExpired {
-            creds = try await CodexAuth.refresh(creds)
+            creds = try await CodexAuth.refresh(creds, homeURL: homeURL)
             return try await fetchScopedUsage(credential: creds.accessToken) {
                 try await Self.fetch(with: creds)
             }
@@ -26,7 +42,7 @@ struct CodexProvider: UsageProvider {
         var usage = response.providerUsage
         let summaryCount = usage.resetCredits?.availableCount
         if summaryCount == 0 {
-            await CodexResetCreditsCache.shared.clear()
+            await CodexResetCreditsCache.shared.clear(accountId: creds.accountId)
             return usage
         }
         if let cached = await CodexResetCreditsCache.shared.validEntry(
@@ -36,7 +52,7 @@ struct CodexProvider: UsageProvider {
             usage.resetCredits = cached
             return usage
         }
-        guard await !CodexResetCreditsCache.shared.isBackedOff() else {
+        guard await !CodexResetCreditsCache.shared.isBackedOff(accountId: creds.accountId) else {
             return usage
         }
         do {
@@ -47,7 +63,7 @@ struct CodexProvider: UsageProvider {
             await CodexResetCreditsCache.shared.store(credits, accountId: creds.accountId)
             usage.resetCredits = credits
         } catch let CodexResetCreditsAPI.FetchError.backoff(seconds) {
-            await CodexResetCreditsCache.shared.setBackoff(seconds: seconds)
+            await CodexResetCreditsCache.shared.setBackoff(seconds: seconds, accountId: creds.accountId)
         } catch {
             // Reset-credit details are supplemental; quota data remains useful if this endpoint fails.
         }
@@ -72,10 +88,12 @@ enum CodexAuth {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
     }
 
-    static func authURL() -> URL { homeURL().appendingPathComponent("auth.json") }
+    static func authURL(in homeURL: URL? = nil) -> URL {
+        (homeURL ?? Self.homeURL()).appendingPathComponent("auth.json")
+    }
 
-    static func load() throws -> Credentials {
-        let url = authURL()
+    static func load(from homeURL: URL? = nil) throws -> Credentials {
+        let url = authURL(in: homeURL)
         guard let data = try? Data(contentsOf: url),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tokens = root["tokens"] as? [String: Any],
@@ -87,7 +105,7 @@ enum CodexAuth {
         return Credentials(accessToken: access, refreshToken: refresh, accountId: accountId)
     }
 
-    static func refresh(_ creds: Credentials) async throws -> Credentials {
+    static func refresh(_ creds: Credentials, homeURL: URL? = nil) async throws -> Credentials {
         guard !creds.refreshToken.isEmpty else { throw ProviderError.tokenExpired(cli: "codex") }
 
         var request = URLRequest(url: URL(string: "https://auth.openai.com/oauth/token")!)
@@ -109,12 +127,12 @@ enum CodexAuth {
         var updated = creds
         updated.accessToken = json["access_token"] as? String ?? creds.accessToken
         updated.refreshToken = json["refresh_token"] as? String ?? creds.refreshToken
-        writeBack(updated, newIDToken: json["id_token"] as? String)
+        writeBack(updated, newIDToken: json["id_token"] as? String, to: homeURL)
         return updated
     }
 
-    private static func writeBack(_ creds: Credentials, newIDToken: String?) {
-        let url = authURL()
+    private static func writeBack(_ creds: Credentials, newIDToken: String?, to homeURL: URL?) {
+        let url = authURL(in: homeURL)
         var root = (try? Data(contentsOf: url))
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         var tokens = root["tokens"] as? [String: Any] ?? [:]
@@ -129,18 +147,31 @@ enum CodexAuth {
         try? out.write(to: url, options: .atomic)
     }
 
-    private static func accountIdFromIDToken(_ idToken: String?) -> String? {
+    private static func idTokenClaims(_ idToken: String?) -> [String: Any]? {
         guard let idToken else { return nil }
         let parts = idToken.split(separator: ".")
         guard parts.count >= 2 else { return nil }
         var payload = String(parts[1]).replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         while payload.count % 4 != 0 { payload += "=" }
-        guard let data = Data(base64Encoded: payload),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let auth = json["https://api.openai.com/auth"] as? [String: Any]
+        guard let data = Data(base64Encoded: payload) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
+    private static func accountIdFromIDToken(_ idToken: String?) -> String? {
+        let auth = idTokenClaims(idToken)?["https://api.openai.com/auth"] as? [String: Any]
+        return auth?["chatgpt_account_id"] as? String
+    }
+
+    /// Who is signed in at `homeURL` (nil home = the default Codex home).
+    static func identity(in homeURL: URL? = nil) -> (accountID: String?, email: String?)? {
+        guard let data = try? Data(contentsOf: authURL(in: homeURL)),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let tokens = root["tokens"] as? [String: Any]
         else { return nil }
-        return auth["chatgpt_account_id"] as? String
+        let idToken = tokens["id_token"] as? String
+        let accountID = (tokens["account_id"] as? String) ?? accountIdFromIDToken(idToken)
+        return (accountID, idTokenClaims(idToken)?["email"] as? String)
     }
 }
 
@@ -278,11 +309,16 @@ actor CodexResetCreditsCache {
         let fetchedAt: Date
     }
 
-    private var entry: Entry?
-    private var backoffUntil: Date?
+    private var entries: [String: Entry] = [:]
+    private var backoffUntilByAccount: [String: Date] = [:]
+
+    private static func cacheKey(for accountId: String?) -> String {
+        accountId ?? ""
+    }
 
     func validEntry(accountId: String?, expectedCount: Int?, now: Date = Date()) -> UsageResetCredits? {
-        guard let entry,
+        let key = Self.cacheKey(for: accountId)
+        guard let entry = entries[key],
               entry.accountId == accountId,
               now.timeIntervalSince(entry.fetchedAt) < Self.ttl
         else { return nil }
@@ -297,21 +333,26 @@ actor CodexResetCreditsCache {
     }
 
     func store(_ credits: UsageResetCredits, accountId: String?, now: Date = Date()) {
-        entry = Entry(accountId: accountId, value: credits, fetchedAt: now)
-        backoffUntil = nil
+        let key = Self.cacheKey(for: accountId)
+        entries[key] = Entry(accountId: accountId, value: credits, fetchedAt: now)
+        backoffUntilByAccount[key] = nil
     }
 
-    func clear() {
-        entry = nil
+    func clear(accountId: String? = nil) {
+        if let accountId {
+            entries[Self.cacheKey(for: accountId)] = nil
+        } else {
+            entries.removeAll()
+        }
     }
 
-    func isBackedOff(now: Date = Date()) -> Bool {
-        guard let backoffUntil else { return false }
+    func isBackedOff(accountId: String? = nil, now: Date = Date()) -> Bool {
+        guard let backoffUntil = backoffUntilByAccount[Self.cacheKey(for: accountId)] else { return false }
         return now < backoffUntil
     }
 
-    func setBackoff(seconds: TimeInterval, now: Date = Date()) {
-        backoffUntil = now.addingTimeInterval(seconds)
+    func setBackoff(seconds: TimeInterval, accountId: String? = nil, now: Date = Date()) {
+        backoffUntilByAccount[Self.cacheKey(for: accountId)] = now.addingTimeInterval(seconds)
     }
 }
 

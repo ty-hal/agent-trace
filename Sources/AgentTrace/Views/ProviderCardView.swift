@@ -1,8 +1,21 @@
 import AppKit
 
 final class ProviderCardView: NSView {
-    init(provider: any UsageProvider, state: ProviderState, showResetCountdown: Bool = true) {
+    private var accountChoices: [any UsageProvider] = []
+    private var selectedAccountID = ""
+    private var onSelectAccount: ((String) -> Void)?
+
+    init(
+        provider: any UsageProvider,
+        state: ProviderState,
+        showResetCountdown: Bool = true,
+        accounts: [any UsageProvider] = [],
+        onSelectAccount: ((String) -> Void)? = nil
+    ) {
         super.init(frame: .zero)
+        accountChoices = accounts
+        selectedAccountID = provider.id
+        self.onSelectAccount = onSelectAccount
         translatesAutoresizingMaskIntoConstraints = false
 
         // Header row: logo + provider name + optional plan label
@@ -23,6 +36,17 @@ final class ProviderCardView: NSView {
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         var headerViews: [NSView] = [logoView, nameLabel, spacer]
+        if accounts.count > 1 {
+            let picker = PointerButton(title: provider.displayName, target: self, action: #selector(showAccountMenu(_:)))
+            picker.isBordered = false
+            picker.font = .systemFont(ofSize: 13, weight: .semibold)
+            picker.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: "Choose account")?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold))
+            picker.imagePosition = .imageTrailing
+            picker.contentTintColor = .labelColor
+            picker.toolTip = "Choose Codex account"
+            headerViews[1] = picker
+        }
         if let plan = state.displayedUsage?.planLabel {
             let planLabel = NSTextField(labelWithString: plan)
             planLabel.font = .systemFont(ofSize: 12)
@@ -74,6 +98,25 @@ final class ProviderCardView: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func showAccountMenu(_ sender: NSButton) {
+        let menu = NSMenu()
+        for account in accountChoices {
+            let email = (account as? CodexProvider)?.identity?.email
+            let title = email.map { "\(account.displayName) · \($0)" } ?? account.displayName
+            let item = NSMenuItem(title: title, action: #selector(pickAccount(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = account.id
+            item.state = account.id == selectedAccountID ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: sender)
+    }
+
+    @objc private func pickAccount(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, id != selectedAccountID else { return }
+        onSelectAccount?(id)
+    }
 
     private func makeContentView(state: ProviderState, showResetCountdown: Bool) -> NSView {
         let container = NSView()

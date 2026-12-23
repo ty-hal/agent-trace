@@ -285,11 +285,34 @@ final class MenuViewController: NSViewController {
                 cardsContainer.addArrangedSubview(emptyLabel)
                 emptyLabel.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
             } else {
+                let allCodexIDs = visibleProviders.map(\.id).filter {
+                    $0 == CodexAccountSelection.primaryID || $0 == CodexAccountSelection.secondaryID
+                }
+                // The same login in two homes is one account: keep the first (the live ~/.codex).
+                var seenAccounts = Set<String>()
+                let codexAccounts = visibleProviders.filter { provider in
+                    guard allCodexIDs.contains(provider.id) else { return false }
+                    guard let accountID = (provider as? CodexProvider)?.identity?.accountID else { return true }
+                    return seenAccounts.insert(accountID).inserted
+                }
+                let codexIDs = codexAccounts.map(\.id)
+                let selectedCodexID = allCodexIDs.count > 1
+                    ? CodexAccountSelection.resolve(
+                        available: codexIDs, override: settings.selectedCodexAccountID, sessions: sessionStore.sessions)
+                    : nil
                 for provider in visibleProviders {
+                    if let selectedCodexID, allCodexIDs.contains(provider.id), provider.id != selectedCodexID {
+                        continue
+                    }
+                    let isCodexGroup = selectedCodexID != nil && provider.id == selectedCodexID
                     let card = ProviderCardView(
                         provider: provider,
                         state: store.state(for: provider),
-                        showResetCountdown: settings.showResetCountdown
+                        showResetCountdown: settings.showResetCountdown,
+                        accounts: isCodexGroup ? codexAccounts : [],
+                        onSelectAccount: { [weak self] id in
+                            self?.settings.selectedCodexAccountID = id
+                        }
                     )
                     cardsContainer.addArrangedSubview(card)
                     card.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
