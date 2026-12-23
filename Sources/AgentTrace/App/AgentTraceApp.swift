@@ -88,10 +88,23 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
         guard let button = statusItem?.button else { return }
         let store = UsageStore.shared
         let settings = AppSettings.shared
-        let tokens = store.providers.filter { settings.isVisible($0) }.map { provider -> MenuBarLabel.Token in
-            let state = store.state(for: provider)
-            let usage: ProviderUsage?
-            if case let .loaded(u) = state { usage = u } else { usage = nil }
+        func loadedUsage(_ provider: any UsageProvider) -> ProviderUsage? {
+            if case let .loaded(u) = store.state(for: provider) { return u }
+            return nil
+        }
+        let visible = store.providers.filter { settings.isVisible($0) }
+        let tokens = visible.compactMap { provider -> MenuBarLabel.Token? in
+            // Codex accounts share one menu-bar slot: the account selected in the popover.
+            let codexIDs = visible.map(\.id).filter {
+                $0 == CodexAccountSelection.primaryID || $0 == CodexAccountSelection.secondaryID
+            }
+            let usage = loadedUsage(provider)
+            if codexIDs.contains(provider.id) {
+                let chosen = CodexAccountSelection.resolve(
+                    available: codexIDs, override: settings.selectedCodexAccountID,
+                    sessions: SessionStore.shared.sessions)
+                if provider.id != chosen { return nil }
+            }
             return MenuBarLabel.Token(
                 logoResource: provider.logoResource,
                 text: MenuBarLabel.percentText(usage: usage),
