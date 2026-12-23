@@ -335,7 +335,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
             case "command_execution":
                 toolCalls += 1
                 commandCalls += 1
-                if command.contains("codegraph") { codegraphCalls += 1 }
+                if Self.isCodegraphInvocation(command) { codegraphCalls += 1 }
                 if command.contains("rtk") { rtkCalls += 1 }
             case "dynamic_tool":
                 toolCalls += 1
@@ -371,6 +371,34 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
             subagentCalls: subagentCalls,
             compactions: compactions
         )
+    }
+
+    static func isCodegraphInvocation(_ command: String) -> Bool {
+        let separators = CharacterSet(charactersIn: ";&|\n")
+        for segment in command.components(separatedBy: separators) {
+            let tokens = segment
+                .split(whereSeparator: { $0.isWhitespace })
+                .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) }
+            var index = 0
+            while index < tokens.count {
+                let token = tokens[index]
+                if token.contains("="), !token.hasPrefix("-") {
+                    index += 1
+                    continue
+                }
+                if token == "env" || token == "rtk" || token == "proxy" || token == "command" || token == "exec" {
+                    index += 1
+                    continue
+                }
+                break
+            }
+            guard index < tokens.count else { continue }
+            let executable = (tokens[index] as NSString).lastPathComponent
+            if executable == "codegraph" {
+                return true
+            }
+        }
+        return false
     }
 
     enum ProcessError: Error {
