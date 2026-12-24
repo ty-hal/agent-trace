@@ -49,6 +49,7 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
             }
         }
         PowerAssertionManager.shared.start(sessionStore: SessionStore.shared)
+        ContinuationStore.shared.start(usageStore: UsageStore.shared)
         ConfigStore.shared.scan()
         AccessAuditStore.shared.scan()
         AccessAuditStore.shared.startWatching {
@@ -93,18 +94,19 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
             return nil
         }
         let visible = store.providers.filter { settings.isVisible($0) }
+        let codexIDs = visible.map(\.id).filter {
+            $0 == CodexAccountSelection.primaryID || $0 == CodexAccountSelection.secondaryID
+        }
+        let chosenCodexID = codexIDs.count > 1
+            ? CodexAccountSelection.resolve(
+                available: codexIDs, override: settings.selectedCodexAccountID,
+                sessions: SessionStore.shared.sessions)
+            : codexIDs.first
         let tokens = visible.compactMap { provider -> MenuBarLabel.Token? in
-            // Codex accounts share one menu-bar slot: the account selected in the popover.
-            let codexIDs = visible.map(\.id).filter {
-                $0 == CodexAccountSelection.primaryID || $0 == CodexAccountSelection.secondaryID
+            if codexIDs.contains(provider.id), provider.id != chosenCodexID {
+                return nil
             }
             let usage = loadedUsage(provider)
-            if codexIDs.contains(provider.id) {
-                let chosen = CodexAccountSelection.resolve(
-                    available: codexIDs, override: settings.selectedCodexAccountID,
-                    sessions: SessionStore.shared.sessions)
-                if provider.id != chosen { return nil }
-            }
             return MenuBarLabel.Token(
                 logoResource: provider.logoResource,
                 text: MenuBarLabel.percentText(usage: usage),

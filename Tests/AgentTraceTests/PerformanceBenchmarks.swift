@@ -235,4 +235,65 @@ struct PerformanceBenchmarks {
         print(configFirstRenderBench.formatted)
         print(accessFirstRenderBench.formatted)
     }
+
+    @Test("Multi-account Codex and Scheduled Continuation benchmarks")
+    @MainActor
+    func codexAndContinuationBenchmarks() throws {
+        // 1. Realistic sessions fixture (20 sessions across Codex primary & secondary)
+        let now = Date()
+        var sessions: [AgentSession] = []
+        sessions.reserveCapacity(20)
+        for i in 0..<20 {
+            let providerID = (i % 3 == 0) ? "codex-secondary" : "codex"
+            let started = now.addingTimeInterval(Double(-i * 600))
+            let updated = now.addingTimeInterval(Double(-i * 60))
+            sessions.append(AgentSession(
+                id: "thread-\(i)",
+                providerID: providerID,
+                model: "gpt-6.3-astra",
+                projectID: "proj-\(i % 4)",
+                projectName: "project-\(i % 4)",
+                title: "Session \(i) work item",
+                state: .completed,
+                startedAt: started,
+                updatedAt: updated,
+                openURL: nil,
+                isSubagent: false
+            ))
+        }
+
+        let codexResolveBench = measure("CodexAccountSelection.resolve (20s)", warmup: 3, iterations: 50) {
+            _ = CodexAccountSelection.resolve(
+                available: [CodexAccountSelection.primaryID, CodexAccountSelection.secondaryID],
+                override: nil,
+                sessions: sessions
+            )
+        }
+
+        // 2. Realistic 1,000-line session_index.jsonl (~128 KB)
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agent-trace-codex-index-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+        let indexURL = tmpDir.appendingPathComponent("session_index.jsonl")
+        var lines: [String] = []
+        lines.reserveCapacity(1000)
+        for i in 0..<1000 {
+            let uuid = String(format: "01a2a80c-2865-7e53-afc6-%012d", i % 750)
+            lines.append("{\"id\":\"\(uuid)\",\"thread_name\":\"Task \(i) investigate performance and login flow\",\"updated_at\":\"2026-12-24T12:34:58.812098Z\"}")
+        }
+        try lines.joined(separator: "\n").write(to: indexURL, atomically: true, encoding: .utf8)
+
+        let codexIndexColdBench = measure("Codex index cold parse (1k lines)", warmup: 2, iterations: 20) {
+            _ = MenuViewController.loadRecentCodexSessions(from: indexURL.path, limit: nil, bypassCache: true)
+        }
+        let codexIndexWarmBench = measure("Codex index warm cache (1k lines)", warmup: 2, iterations: 50) {
+            _ = MenuViewController.loadRecentCodexSessions(from: indexURL.path, limit: nil, bypassCache: false)
+        }
+
+        print(codexResolveBench.formatted)
+        print(codexIndexColdBench.formatted)
+        print(codexIndexWarmBench.formatted)
+    }
 }

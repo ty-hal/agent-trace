@@ -1,21 +1,30 @@
 import AppKit
 
+enum SessionContinuationUIState: Equatable {
+    case scheduled(Date)
+    case canSchedule(Date)
+}
+
 @MainActor
 final class SessionListView: NSView {
     private let onSelect: (AgentSession) -> Void
     private let onDismiss: ((AgentSession) -> Void)?
     private let onRestoreHidden: (() -> Void)?
+    private let onToggleContinuation: ((AgentSession) -> Void)?
 
     init(
         sessions: [AgentSession],
         hiddenCount: Int = 0,
+        continuationState: ((AgentSession) -> SessionContinuationUIState?)? = nil,
         onSelect: @escaping (AgentSession) -> Void,
         onDismiss: ((AgentSession) -> Void)? = nil,
-        onRestoreHidden: (() -> Void)? = nil
+        onRestoreHidden: (() -> Void)? = nil,
+        onToggleContinuation: ((AgentSession) -> Void)? = nil
     ) {
         self.onSelect = onSelect
         self.onDismiss = onDismiss
         self.onRestoreHidden = onRestoreHidden
+        self.onToggleContinuation = onToggleContinuation
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
 
@@ -64,11 +73,15 @@ final class SessionListView: NSView {
             for session in sessions {
                 let row = SessionRowView(
                     session: session,
+                    continuationUI: continuationState?(session),
                     onSelect: { [weak self] selected in
                         self?.onSelect(selected)
                     },
                     onDismiss: onDismiss == nil ? nil : { [weak self] dismissed in
                         self?.onDismiss?(dismissed)
+                    },
+                    onToggleContinuation: onToggleContinuation == nil ? nil : { [weak self] toggled in
+                        self?.onToggleContinuation?(toggled)
                     }
                 )
                 stack.addArrangedSubview(row)
@@ -98,8 +111,10 @@ private final class SessionRowView: NSView {
     private let session: AgentSession
     private let onSelect: (AgentSession) -> Void
     private let onDismiss: ((AgentSession) -> Void)?
+    private let onToggleContinuation: ((AgentSession) -> Void)?
     private let badge: NSView
     private let dismissButton: PointerButton?
+    private let continuationButton: PointerButton?
     private var isHovered = false {
         didSet {
             guard isHovered != oldValue else { return }
@@ -109,13 +124,39 @@ private final class SessionRowView: NSView {
 
     init(
         session: AgentSession,
+        continuationUI: SessionContinuationUIState? = nil,
         onSelect: @escaping (AgentSession) -> Void,
-        onDismiss: ((AgentSession) -> Void)?
+        onDismiss: ((AgentSession) -> Void)?,
+        onToggleContinuation: ((AgentSession) -> Void)? = nil
     ) {
         self.session = session
         self.onSelect = onSelect
         self.onDismiss = onDismiss
+        self.onToggleContinuation = onToggleContinuation
         self.badge = Self.makeBadge(for: session.state)
+
+        if let continuationUI, onToggleContinuation != nil {
+            let button = PointerButton()
+            button.isBordered = false
+            let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+            let symbolName: String
+            switch continuationUI {
+            case .scheduled:
+                symbolName = "clock.fill"
+                button.contentTintColor = .controlAccentColor
+                button.toolTip = "Scheduled to resume at reset — click to cancel"
+            case .canSchedule:
+                symbolName = "clock.badge.plus"
+                button.contentTintColor = .secondaryLabelColor
+                button.toolTip = "Schedule continuation when usage resets"
+            }
+            button.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: button.toolTip)?
+                .withSymbolConfiguration(config)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            self.continuationButton = button
+        } else {
+            self.continuationButton = nil
+        }
 
         if onDismiss != nil {
             let button = PointerButton()
@@ -140,6 +181,10 @@ private final class SessionRowView: NSView {
         if let dismissButton {
             dismissButton.target = self
             dismissButton.action = #selector(handleDismiss)
+        }
+        if let continuationButton {
+            continuationButton.target = self
+            continuationButton.action = #selector(handleToggleContinuation)
         }
 
         let logo = NSImageView(image: Logo.nsImage(session.providerID, pointSize: 13))
@@ -187,10 +232,14 @@ private final class SessionRowView: NSView {
         addSubview(logo)
         addSubview(textStack)
         addSubview(badge)
+        if let continuationButton {
+            addSubview(continuationButton)
+        }
         if let dismissButton {
             addSubview(dismissButton)
         }
 
+        let trailingLimitAnchor = continuationButton?.leadingAnchor ?? badge.leadingAnchor
         var constraints: [NSLayoutConstraint] = [
             heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
 
@@ -200,11 +249,20 @@ private final class SessionRowView: NSView {
             textStack.leadingAnchor.constraint(equalTo: logo.trailingAnchor, constant: 8),
             textStack.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             textStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-            textStack.trailingAnchor.constraint(lessThanOrEqualTo: badge.leadingAnchor, constant: -10),
+            textStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingLimitAnchor, constant: -8),
 
             badge.trailingAnchor.constraint(equalTo: trailingAnchor),
             badge.centerYAnchor.constraint(equalTo: centerYAnchor),
         ]
+
+        if let continuationButton {
+            constraints.append(contentsOf: [
+                continuationButton.trailingAnchor.constraint(equalTo: badge.leadingAnchor, constant: -6),
+                continuationButton.centerYAnchor.constraint(equalTo: centerYAnchor),
+                continuationButton.widthAnchor.constraint(equalToConstant: 20),
+                continuationButton.heightAnchor.constraint(equalToConstant: 20),
+            ])
+        }
 
         if let dismissButton {
             constraints.append(contentsOf: [
@@ -272,11 +330,21 @@ private final class SessionRowView: NSView {
                 return
             }
         }
+        if let continuationButton, !continuationButton.isHidden {
+            let pointInButton = recognizer.location(in: continuationButton)
+            if continuationButton.bounds.contains(pointInButton) {
+                return
+            }
+        }
         onSelect(session)
     }
 
     @objc private func handleDismiss() {
         onDismiss?(session)
+    }
+
+    @objc private func handleToggleContinuation() {
+        onToggleContinuation?(session)
     }
 
     private static func makeBadge(for state: AgentSessionState) -> NSView {
