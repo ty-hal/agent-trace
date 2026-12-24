@@ -14,10 +14,18 @@ struct PowerAssertionPolicyInput: Equatable, Sendable {
     var isLowPowerModeEnabled: Bool
     var newestSessionUpdateAge: TimeInterval?
     var staleCap: TimeInterval = 2 * 60 * 60
+    var hasPendingContinuation: Bool = false
 }
 
 enum PowerAssertionPolicy {
     static func shouldHold(_ input: PowerAssertionPolicyInput) -> Bool {
+        if input.hasPendingContinuation {
+            if input.onACPower { return true }
+            guard input.preventSleepOnBattery else { return false }
+            guard !input.isLowPowerModeEnabled else { return false }
+            guard let percent = input.batteryPercent, percent >= input.minBatteryPercent else { return false }
+            return true
+        }
         guard input.preventIdleSleepWhileWorking else { return false }
         guard input.hasWorkingSessions else { return false }
         if let age = input.newestSessionUpdateAge, age >= input.staleCap { return false }
@@ -51,6 +59,7 @@ final class PowerAssertionManager {
         let center = NotificationCenter.default
         for name in [
             SessionStore.didChangeNotification,
+            ContinuationStore.didChangeNotification,
             AppSettings.didChangeNotification,
             NSApplication.willTerminateNotification,
         ] {
@@ -77,7 +86,8 @@ final class PowerAssertionManager {
     func reevaluate() {
         let settings = AppSettings.shared
         let store = sessionStore ?? SessionStore.shared
-        guard settings.preventIdleSleepWhileWorking, store.hasWorkingSessions else {
+        let hasPendingContinuation = ContinuationStore.shared.hasPending
+        guard hasPendingContinuation || (settings.preventIdleSleepWhileWorking && store.hasWorkingSessions) else {
             release(reason: "policy")
             return
         }
@@ -88,14 +98,15 @@ final class PowerAssertionManager {
             .min()
 
         let input = PowerAssertionPolicyInput(
-            preventIdleSleepWhileWorking: true,
-            hasWorkingSessions: true,
+            preventIdleSleepWhileWorking: settings.preventIdleSleepWhileWorking,
+            hasWorkingSessions: store.hasWorkingSessions,
             onACPower: power.onACPower,
             preventSleepOnBattery: settings.preventSleepOnBattery,
             batteryPercent: power.batteryPercent,
             minBatteryPercent: settings.preventSleepMinBatteryPercent,
             isLowPowerModeEnabled: ProcessInfo.processInfo.isLowPowerModeEnabled,
-            newestSessionUpdateAge: newestAge
+            newestSessionUpdateAge: newestAge,
+            hasPendingContinuation: hasPendingContinuation
         )
 
         if PowerAssertionPolicy.shouldHold(input) {

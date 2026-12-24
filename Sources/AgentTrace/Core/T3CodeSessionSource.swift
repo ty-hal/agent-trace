@@ -143,6 +143,22 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         let projectPathColumn = Self.tableHasColumn(db: db, table: "projection_projects", column: "workspace_root")
             ? "p.workspace_root"
             : "NULL"
+        let hasTurnItemsStatus = Self.tableHasColumn(
+            db: db,
+            table: "orchestration_v2_projection_turn_items",
+            column: "status"
+        )
+        let activeTurnItemClause = hasTurnItemsStatus
+            ? """
+              OR EXISTS(
+                  SELECT 1
+                  FROM orchestration_v2_projection_turn_items item
+                  WHERE item.thread_id = t.thread_id
+                    AND item.run_id = r.run_id
+                    AND item.status IN ('pending', 'running', 'waiting', 'in_progress')
+              )
+              """
+            : ""
         let cutoff = ISO8601Timestamp.string(from: Date().addingTimeInterval(-recentWindow))
         let sql = """
         SELECT
@@ -164,7 +180,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
                 WHERE task.thread_id = t.thread_id
                   AND (task.status IN ('pending', 'running', 'waiting')
                     OR task.completion_delivery_state IN ('pending', 'claimed'))
-            ) THEN 'running' ELSE r.status END AS effective_status,
+            ) \(activeTurnItemClause) THEN 'running' ELSE r.status END AS effective_status,
             EXISTS(
                 SELECT 1
                 FROM orchestration_v2_projection_runtime_requests req

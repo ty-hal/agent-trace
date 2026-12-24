@@ -33,7 +33,7 @@ build:
 	./Scripts/build-app.sh release
 
 start: build
-	-pkill -x AgentTrace
+	@pkill -x AgentTrace || true
 	open "$(APP)"
 
 test:
@@ -45,7 +45,7 @@ capture: build
 	"$(APP)/Contents/MacOS/AgentTrace" --capture artifacts/latest
 
 install: build
-	-pkill -x AgentTrace
+	@pkill -x AgentTrace || true
 	mkdir -p "$(APP_INSTALL_DIR)"
 	rm -rf "$(APP_INSTALL_DIR)/Agent Trace.app"
 	ditto "$(APP)" "$(APP_INSTALL_DIR)/Agent Trace.app"

@@ -3,7 +3,7 @@ import AppKit
 enum SettingsWindow { static let id = "settings" }
 
 @MainActor
-final class SettingsViewController: NSViewController {
+final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     private let settings = AppSettings.shared
     private let providers = ProviderRegistry.all
     private static let customTag = -1
@@ -17,13 +17,14 @@ final class SettingsViewController: NSViewController {
     private let sessionMonitoringSwitch = NSSwitch()
     private let sessionNotificationsSwitch = NSSwitch()
     private let sessionAuditLogSwitch = NSSwitch()
+    private let t3MCPTokenField = NSSecureTextField()
     private let auditStatusLabel = NSTextField(labelWithString: "")
     private let preventSleepSwitch = NSSwitch()
     private let preventSleepOnBatterySwitch = NSSwitch()
     private let batteryPercentStepper = NSStepper()
     private let batteryPercentLabel = NSTextField(labelWithString: "")
     private let batteryRow = NSStackView()
-    private var providerSwitches: [(provider: any UsageProvider, toggle: NSSwitch)] = []
+    private var providerSwitches: [(providers: [any UsageProvider], toggle: NSSwitch)] = []
     private var customMode = false
 
     override func loadView() {
@@ -98,6 +99,14 @@ final class SettingsViewController: NSViewController {
         sessionAuditLogSwitch.target = self
         sessionAuditLogSwitch.action = #selector(handleSessionAuditLogToggle)
 
+        t3MCPTokenField.placeholderString = "T3 Code MCP bearer token"
+        t3MCPTokenField.stringValue = settings.t3MCPToken
+        t3MCPTokenField.font = .systemFont(ofSize: 12)
+        t3MCPTokenField.controlSize = .small
+        t3MCPTokenField.delegate = self
+        t3MCPTokenField.translatesAutoresizingMaskIntoConstraints = false
+        t3MCPTokenField.widthAnchor.constraint(equalToConstant: 190).isActive = true
+
         auditStatusLabel.font = .systemFont(ofSize: 11)
         auditStatusLabel.textColor = .secondaryLabelColor
         auditStatusLabel.lineBreakMode = .byTruncatingMiddle
@@ -158,16 +167,26 @@ final class SettingsViewController: NSViewController {
             batteryRow,
         ])
 
-        // Providers section
+        // Providers section (one toggle per logical provider, grouping multi-account entries)
+        var providerGroups: [(key: String, providers: [any UsageProvider])] = []
+        for provider in providers {
+            let key = provider.logoResource
+            if let existing = providerGroups.firstIndex(where: { $0.key == key }) {
+                providerGroups[existing].providers.append(provider)
+            } else {
+                providerGroups.append((key: key, providers: [provider]))
+            }
+        }
         var providerRows: [NSView] = []
-        for (index, provider) in providers.enumerated() {
+        for (index, group) in providerGroups.enumerated() {
+            guard let primary = group.providers.first else { continue }
             let toggle = NSSwitch()
-            toggle.state = settings.isVisible(provider) ? .on : .off
+            toggle.state = group.providers.contains { settings.isVisible($0) } ? .on : .off
             toggle.tag = index
             toggle.target = self
             toggle.action = #selector(handleProviderToggle(_:))
-            providerSwitches.append((provider, toggle))
-            providerRows.append(makeRow(title: provider.displayName, control: toggle))
+            providerSwitches.append((group.providers, toggle))
+            providerRows.append(makeRow(title: primary.displayName, control: toggle))
         }
         let providersSection = makeSection(title: "Providers", rows: providerRows)
 
@@ -317,6 +336,11 @@ final class SettingsViewController: NSViewController {
         settings.sessionAuditLogEnabled = (sessionAuditLogSwitch.state == .on)
     }
 
+    func controlTextDidChange(_ obj: Notification) {
+        guard let field = obj.object as? NSSecureTextField, field === t3MCPTokenField else { return }
+        settings.t3MCPToken = field.stringValue
+    }
+
     @objc private func handleRevealAuditLog() {
         let url = SessionAuditLogger.shared.logURL
         let fm = FileManager.default
@@ -358,7 +382,9 @@ final class SettingsViewController: NSViewController {
 
     @objc private func handleProviderToggle(_ sender: NSSwitch) {
         guard sender.tag >= 0, sender.tag < providerSwitches.count else { return }
-        let provider = providerSwitches[sender.tag].provider
-        settings.setVisible(provider, sender.state == .on)
+        let isOn = (sender.state == .on)
+        for provider in providerSwitches[sender.tag].providers {
+            settings.setVisible(provider, isOn)
+        }
     }
 }

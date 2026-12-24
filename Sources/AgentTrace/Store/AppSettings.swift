@@ -13,6 +13,7 @@ final class AppSettings {
     static let hiddenProvidersChangedNotification = Notification.Name("AgentTraceHiddenProvidersDidChange")
     static let sessionMonitoringChangedNotification = Notification.Name("AgentTraceSessionMonitoringDidChange")
     static let dismissedSessionsChangedNotification = Notification.Name("AgentTraceDismissedSessionsDidChange")
+    nonisolated static let t3MCPTokenKey = "t3MCPToken"
 
     private let defaults = UserDefaults.standard
     private enum Key {
@@ -89,6 +90,14 @@ final class AppSettings {
         }
     }
 
+    var t3MCPToken: String {
+        didSet {
+            guard t3MCPToken != oldValue else { return }
+            defaults.set(t3MCPToken, forKey: Self.t3MCPTokenKey)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
     var dismissedSessionIDs: Set<String> {
         didSet {
             guard dismissedSessionIDs != oldValue else { return }
@@ -138,6 +147,7 @@ final class AppSettings {
         sessionMonitoringEnabled = defaults.object(forKey: Key.sessionMonitoringEnabled) as? Bool ?? true
         sessionNotificationsEnabled = defaults.object(forKey: Key.sessionNotificationsEnabled) as? Bool ?? false
         sessionAuditLogEnabled = defaults.object(forKey: Key.sessionAuditLogEnabled) as? Bool ?? true
+        t3MCPToken = defaults.string(forKey: Self.t3MCPTokenKey) ?? ""
         dismissedSessionIDs = Set(defaults.array(forKey: Key.dismissedSessionIDs) as? [String] ?? [])
         preventIdleSleepWhileWorking = defaults.object(forKey: Key.preventIdleSleepWhileWorking) as? Bool ?? false
         preventSleepOnBattery = defaults.object(forKey: Key.preventSleepOnBattery) as? Bool ?? false

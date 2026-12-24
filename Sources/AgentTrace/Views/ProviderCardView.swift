@@ -4,18 +4,25 @@ final class ProviderCardView: NSView {
     private var accountChoices: [any UsageProvider] = []
     private var selectedAccountID = ""
     private var onSelectAccount: ((String) -> Void)?
+    private var onScheduleResume: (() -> Void)?
+    private var onCancelResume: ((UUID) -> Void)?
 
     init(
         provider: any UsageProvider,
         state: ProviderState,
         showResetCountdown: Bool = true,
         accounts: [any UsageProvider] = [],
-        onSelectAccount: ((String) -> Void)? = nil
+        onSelectAccount: ((String) -> Void)? = nil,
+        pendingResumes: [ScheduledContinuation] = [],
+        onScheduleResume: (() -> Void)? = nil,
+        onCancelResume: ((UUID) -> Void)? = nil
     ) {
         super.init(frame: .zero)
         accountChoices = accounts
         selectedAccountID = provider.id
         self.onSelectAccount = onSelectAccount
+        self.onScheduleResume = onScheduleResume
+        self.onCancelResume = onCancelResume
         translatesAutoresizingMaskIntoConstraints = false
 
         // Header row: logo + provider name + optional plan label
@@ -68,7 +75,11 @@ final class ProviderCardView: NSView {
         box.contentViewMargins = NSSize(width: 10, height: 10)
         box.translatesAutoresizingMaskIntoConstraints = false
 
-        let content = makeContentView(state: state, showResetCountdown: showResetCountdown)
+        let content = makeContentView(
+            state: state,
+            showResetCountdown: showResetCountdown,
+            pendingResumes: pendingResumes
+        )
         if let boxContent = box.contentView {
             boxContent.addSubview(content)
             NSLayoutConstraint.activate([
@@ -99,6 +110,15 @@ final class ProviderCardView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    @objc private func handleScheduleResume() {
+        onScheduleResume?()
+    }
+
+    @objc private func handleCancelResume(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue, let id = UUID(uuidString: raw) else { return }
+        onCancelResume?(id)
+    }
+
     @objc private func showAccountMenu(_ sender: NSButton) {
         let menu = NSMenu()
         for account in accountChoices {
@@ -118,7 +138,11 @@ final class ProviderCardView: NSView {
         onSelectAccount?(id)
     }
 
-    private func makeContentView(state: ProviderState, showResetCountdown: Bool) -> NSView {
+    private func makeContentView(
+        state: ProviderState,
+        showResetCountdown: Bool,
+        pendingResumes: [ScheduledContinuation]
+    ) -> NSView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
 
@@ -184,6 +208,67 @@ final class ProviderCardView: NSView {
                 label.font = .systemFont(ofSize: 11)
                 label.textColor = .secondaryLabelColor
                 bars.insert(label, at: 0)
+            }
+
+            if !pendingResumes.isEmpty {
+                for item in pendingResumes {
+                    let icon = NSImageView()
+                    let symName = item.repeatOnReset ? "repeat.circle.fill" : "clock.fill"
+                    icon.image = NSImage(systemSymbolName: symName, accessibilityDescription: nil)?
+                        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
+                    icon.contentTintColor = .controlAccentColor
+                    icon.translatesAutoresizingMaskIntoConstraints = false
+                    icon.setContentHuggingPriority(.required, for: .horizontal)
+
+                    var details = item.sessionTitle
+                    if let model = item.model, !model.isEmpty {
+                        details += " · \(model)"
+                    }
+                    if let thinking = item.thinkingLevel, !thinking.isEmpty {
+                        details += " (\(thinking))"
+                    }
+                    if item.repeatOnReset {
+                        details += " · repeats"
+                    }
+                    let label = NSTextField(labelWithString: details)
+                    label.font = .systemFont(ofSize: 11)
+                    label.textColor = .secondaryLabelColor
+                    label.lineBreakMode = .byTruncatingTail
+                    label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+                    let cancelButton = PointerButton()
+                    cancelButton.isBordered = false
+                    cancelButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Cancel scheduled resume")?
+                        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium))
+                    cancelButton.contentTintColor = .systemRed
+                    cancelButton.toolTip = "Cancel scheduled resume"
+                    cancelButton.identifier = NSUserInterfaceItemIdentifier(item.id.uuidString)
+                    cancelButton.target = self
+                    cancelButton.action = #selector(handleCancelResume(_:))
+                    cancelButton.setContentHuggingPriority(.required, for: .horizontal)
+
+                    let row = NSStackView(views: [icon, label, cancelButton])
+                    row.orientation = .horizontal
+                    row.alignment = .centerY
+                    row.spacing = 6
+                    bars.append(row)
+                }
+            }
+
+            if onScheduleResume != nil || !pendingResumes.isEmpty {
+                let button = PointerButton(
+                    title: pendingResumes.isEmpty ? "Schedule resume at reset…" : "Add another resume…",
+                    target: self,
+                    action: #selector(handleScheduleResume)
+                )
+                button.bezelStyle = .rounded
+                button.controlSize = .small
+                button.font = .systemFont(ofSize: 11, weight: .medium)
+                button.image = NSImage(systemSymbolName: "clock.badge.plus", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
+                button.imagePosition = .imageLeading
+                bars.append(button)
             }
 
             let stack = NSStackView(views: bars)

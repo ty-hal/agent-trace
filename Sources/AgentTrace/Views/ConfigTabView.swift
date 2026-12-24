@@ -9,7 +9,7 @@ final class ConfigTabView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     private let store: ConfigStore
     private var selectedCategory: ConfigCategory? = nil
-    private var selectedTools: Set<AgentTool> = Set(AgentTool.allCases)
+    private var selectedTools: Set<AgentTool> = [.codex]
     private var searchQuery: String = ""
     private var expandedIDs: Set<String> = []
     private var filteredItems: [ConfigItem] = []
