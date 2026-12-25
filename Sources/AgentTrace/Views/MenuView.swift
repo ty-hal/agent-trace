@@ -777,21 +777,25 @@ final class MenuViewController: NSViewController {
             thinkingPopup.lastItem?.representedObject = choice.value as AnyObject?
         }
 
-        let promptTextView = NSTextView()
+        let promptScroll = NSTextView.scrollableTextView()
+        let promptTextView = (promptScroll.documentView as? NSTextView) ?? NSTextView()
         promptTextView.string = ScheduledContinuation.defaultPrompt
         promptTextView.font = .systemFont(ofSize: 13)
+        promptTextView.isEditable = true
+        promptTextView.isSelectable = true
+        promptTextView.allowsUndo = true
         promptTextView.isRichText = false
         promptTextView.isAutomaticQuoteSubstitutionEnabled = false
         promptTextView.isAutomaticDashSubstitutionEnabled = false
         promptTextView.textContainerInset = NSSize(width: 4, height: 6)
+        promptTextView.minSize = NSSize(width: 0, height: 64)
+        promptTextView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         promptTextView.isVerticallyResizable = true
         promptTextView.isHorizontallyResizable = false
         promptTextView.autoresizingMask = [.width]
         promptTextView.textContainer?.widthTracksTextView = true
         promptTextView.textContainer?.containerSize = NSSize(width: 312, height: CGFloat.greatestFiniteMagnitude)
 
-        let promptScroll = NSScrollView()
-        promptScroll.documentView = promptTextView
         promptScroll.hasVerticalScroller = true
         promptScroll.autohidesScrollers = true
         promptScroll.borderType = .bezelBorder
@@ -949,6 +953,9 @@ final class MenuViewController: NSViewController {
         }
         let localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
             let alertWindow = alert.window
+            if let window = event.window, window.level.rawValue >= NSWindow.Level.popUpMenu.rawValue {
+                return event
+            }
             let screenPoint = NSEvent.mouseLocation
             if event.window !== alertWindow, !alertWindow.frame.contains(screenPoint) {
                 NSApp.abortModal()
