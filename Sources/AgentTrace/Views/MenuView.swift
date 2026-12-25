@@ -334,7 +334,7 @@ final class MenuViewController: NSViewController {
                         pendingResumes: pendingResumes,
                         onScheduleResume: { [weak self] in
                             guard let self else { return }
-                            let targetReset = resetAt ?? Date().addingTimeInterval(3600)
+                            let targetReset = resetAt ?? self.upcomingResetDate(for: provider.id) ?? Date().addingTimeInterval(3600)
                             self.presentScheduleResumeDialog(for: provider, resetAt: targetReset)
                         },
                         onCancelResume: { id in
@@ -429,6 +429,22 @@ final class MenuViewController: NSViewController {
             usage.monthlyReached ? usage.monthly?.resetsAt : nil,
         ]
         return candidates.compactMap { $0 }.filter { $0 > Date() }.max()
+    }
+
+    private func upcomingResetDate(for providerID: String) -> Date? {
+        guard let provider = store.providers.first(where: { $0.id == providerID }),
+              let usage = store.state(for: provider).displayedUsage else { return nil }
+        let now = Date()
+        let nearExhausted: [Date?] = [
+            (usage.fiveHour?.usedPercent ?? 0) >= 95 ? usage.fiveHour?.resetsAt : nil,
+            (usage.weekly?.usedPercent ?? 0) >= 95 ? usage.weekly?.resetsAt : nil,
+            (usage.monthly?.usedPercent ?? 0) >= 95 ? usage.monthly?.resetsAt : nil,
+        ]
+        if let reset = nearExhausted.compactMap({ $0 }).filter({ $0 > now }).max() {
+            return reset
+        }
+        let allWindows: [Date?] = [usage.fiveHour?.resetsAt, usage.weekly?.resetsAt, usage.monthly?.resetsAt]
+        return allWindows.compactMap { $0 }.filter { $0 > now }.min()
     }
 
     private final class ResumeTargetChoice: NSObject {
