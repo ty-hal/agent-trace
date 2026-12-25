@@ -135,6 +135,13 @@ struct DefaultContinuationRunner: ContinuationRunner {
         "/usr/local/bin/t3",
     ]
 
+    var t3Executable: @Sendable () -> String? = {
+        Self.resolveExecutable(name: "t3", candidates: Self.t3Candidates)
+    }
+    var t3Token: @Sendable () -> String? = {
+        UserDefaults.standard.string(forKey: AppSettings.t3MCPTokenKey)
+    }
+
     func send(_ continuation: ScheduledContinuation) async throws {
         switch continuation.target {
         case let .codexSession(id):
@@ -183,15 +190,19 @@ struct DefaultContinuationRunner: ContinuationRunner {
     }
 
     private func sendT3ThreadMessage(threadID: String, message: String) async throws {
-        let token = UserDefaults.standard.string(forKey: AppSettings.t3MCPTokenKey)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !token.isEmpty else {
-            throw ContinuationRunnerError.mcpError("Set your T3 Code MCP token in Agent Trace Settings -> Sessions")
-        }
-
-        let executable = Self.resolveExecutable(name: "t3", candidates: Self.t3Candidates)
-        guard let executable else {
+        guard let executable = t3Executable() else {
             throw ContinuationRunnerError.executableNotFound("t3")
+        }
+        // Pick one transport before sending to avoid duplicating a turn on ambiguous failures.
+        let token = t3Token()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if token.isEmpty {
+            _ = try await Self.runProcess(
+                executablePath: executable,
+                arguments: ["thread", "send", threadID, "-"],
+                name: "t3",
+                input: message
+            )
+            return
         }
         let rawURL = try await Self.runProcess(
             executablePath: executable,
@@ -230,7 +241,7 @@ struct DefaultContinuationRunner: ContinuationRunner {
             throw ContinuationRunnerError.mcpError("Non-HTTP response from T3 MCP server.")
         }
         if http.statusCode == 401 {
-            throw ContinuationRunnerError.mcpError("Set your T3 Code MCP token in Agent Trace Settings -> Sessions")
+            throw ContinuationRunnerError.mcpError("T3 rejected the configured MCP token (HTTP 401).")
         }
         guard (200..<300).contains(http.statusCode) else {
             let body = String(data: data, encoding: .utf8) ?? ""
@@ -255,13 +266,16 @@ struct DefaultContinuationRunner: ContinuationRunner {
     private static func runProcess(
         executablePath: String,
         arguments: [String],
-        name: String
+        name: String,
+        input: String? = nil
     ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executablePath)
             process.arguments = arguments
 
+            let stdinPipe = input.map { _ in Pipe() }
+            process.standardInput = stdinPipe
             let stdoutPipe = Pipe()
             let stderrPipe = Pipe()
             process.standardOutput = stdoutPipe
@@ -285,6 +299,12 @@ struct DefaultContinuationRunner: ContinuationRunner {
                 try process.run()
             } catch {
                 continuation.resume(throwing: error)
+                return
+            }
+            if let input, let writer = stdinPipe?.fileHandleForWriting {
+                defer { writer.closeFile() }
+                // A CLI that rejects the command can close stdin early. Report its exit error.
+                try? writer.write(contentsOf: Data(input.utf8))
             }
         }
     }
