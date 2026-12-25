@@ -213,22 +213,35 @@ final class ProviderCardView: NSView {
             if !pendingResumes.isEmpty {
                 for item in pendingResumes {
                     let icon = NSImageView()
-                    let symName = item.repeatOnReset ? "repeat.circle.fill" : "clock.fill"
+                    let symName: String
+                    if item.isPaused {
+                        symName = "pause.circle.fill"
+                    } else if item.parentID != nil {
+                        symName = "arrow.turn.down.right"
+                    } else if item.repeatOnReset {
+                        symName = "repeat.circle.fill"
+                    } else {
+                        symName = "clock.fill"
+                    }
                     icon.image = NSImage(systemSymbolName: symName, accessibilityDescription: nil)?
                         .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
-                    icon.contentTintColor = .controlAccentColor
+                    icon.contentTintColor = item.isPaused ? .secondaryLabelColor : .controlAccentColor
                     icon.translatesAutoresizingMaskIntoConstraints = false
                     icon.setContentHuggingPriority(.required, for: .horizontal)
 
                     var details = item.sessionTitle
-                    if let model = item.model, !model.isEmpty {
-                        details += " · \(model)"
+                    switch item.trigger {
+                    case let .atTime(date, _):
+                        details += " · \(date.formatted(date: .omitted, time: .shortened))"
+                    case let .afterItem(_, condition, _):
+                        details += " · \(condition.displayName.lowercased())"
+                    case .onQuotaReset:
+                        if item.repeatOnReset {
+                            details += " · repeats"
+                        }
                     }
-                    if let thinking = item.thinkingLevel, !thinking.isEmpty {
-                        details += " (\(thinking))"
-                    }
-                    if item.repeatOnReset {
-                        details += " · repeats"
+                    if item.isPaused {
+                        details += " · Paused"
                     }
                     let label = NSTextField(labelWithString: details)
                     label.font = .systemFont(ofSize: 11)
@@ -239,10 +252,10 @@ final class ProviderCardView: NSView {
 
                     let cancelButton = PointerButton()
                     cancelButton.isBordered = false
-                    cancelButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Cancel scheduled resume")?
+                    cancelButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Cancel scheduled message")?
                         .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium))
                     cancelButton.contentTintColor = .systemRed
-                    cancelButton.toolTip = "Cancel scheduled resume"
+                    cancelButton.toolTip = "Cancel scheduled message"
                     cancelButton.identifier = NSUserInterfaceItemIdentifier(item.id.uuidString)
                     cancelButton.target = self
                     cancelButton.action = #selector(handleCancelResume(_:))
@@ -252,13 +265,16 @@ final class ProviderCardView: NSView {
                     row.orientation = .horizontal
                     row.alignment = .centerY
                     row.spacing = 6
+                    if item.parentID != nil {
+                        row.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
+                    }
                     bars.append(row)
                 }
             }
 
             if onScheduleResume != nil || !pendingResumes.isEmpty {
                 let button = PointerButton(
-                    title: pendingResumes.isEmpty ? "Schedule resume at reset…" : "Add another resume…",
+                    title: pendingResumes.isEmpty ? "Schedule message…" : "Add scheduled message…",
                     target: self,
                     action: #selector(handleScheduleResume)
                 )

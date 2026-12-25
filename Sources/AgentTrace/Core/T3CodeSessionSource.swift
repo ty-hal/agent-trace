@@ -95,6 +95,44 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         fetchSnapshotSync()
     }
 
+    static func fetchProjects(
+        dbPath: String = defaultStateDatabasePath()
+    ) -> [T3ProjectRecord] {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            return []
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 200)
+
+        let hasWorkspaceRoot = tableHasColumn(db: db, table: "projection_projects", column: "workspace_root")
+        let workspaceColumn = hasWorkspaceRoot ? "workspace_root" : "NULL"
+        let sql = """
+        SELECT project_id, title, \(workspaceColumn)
+        FROM projection_projects
+        WHERE deleted_at IS NULL
+        ORDER BY LOWER(COALESCE(title, project_id)) ASC
+        """
+
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+            return []
+        }
+        defer { sqlite3_finalize(statement) }
+
+        var projects: [T3ProjectRecord] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let id = columnText(statement, 0)
+            guard !id.isEmpty else { continue }
+            let rawTitle = columnText(statement, 1)
+            let title = rawTitle.nonBlank ?? String(id.prefix(8))
+            let workspaceRoot = columnText(statement, 2).nonBlank
+            projects.append(T3ProjectRecord(id: id, title: title, workspaceRoot: workspaceRoot))
+        }
+        return projects
+    }
+
     private func fetchSnapshotSync() -> SessionSnapshot {
         let dbPath = stateDatabasePath
         let walPath = dbPath + "-wal"
