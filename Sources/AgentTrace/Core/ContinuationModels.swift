@@ -2,21 +2,77 @@ import Foundation
 
 enum ContinuationTarget: Codable, Equatable, Sendable {
     case t3Thread(id: String)
+    case t3NewThread(
+        projectID: String,
+        projectName: String,
+        title: String? = nil,
+        worktreeBase: String? = nil,
+        branch: String? = nil
+    )
+    case sameThreadAs(parentItemID: UUID)
     case t3Webhook(url: String)
     case codexSession(id: String)
 
     var sessionID: String {
         switch self {
-        case let .t3Thread(id), let .t3Webhook(id), let .codexSession(id): id
+        case let .t3Thread(id), let .t3Webhook(id), let .codexSession(id):
+            return id
+        case let .t3NewThread(projectID, _, _, _, _):
+            return "new:\(projectID)"
+        case let .sameThreadAs(parentItemID):
+            return "parent:\(parentItemID.uuidString)"
         }
     }
 
     var label: String {
         switch self {
         case .t3Thread: "T3 Code"
+        case .t3NewThread: "New T3 Thread"
+        case .sameThreadAs: "Same Thread"
         case .t3Webhook: "T3 Webhook"
         case .codexSession: "Codex CLI"
         }
+    }
+}
+
+enum DependencyCondition: String, Codable, Equatable, Sendable, CaseIterable {
+    case sent
+    case threadCompleted
+    case threadSettled
+
+    var displayName: String {
+        switch self {
+        case .sent: "When sent"
+        case .threadCompleted: "When finishes"
+        case .threadSettled: "When settled"
+        }
+    }
+}
+
+enum ScheduleTrigger: Codable, Equatable, Sendable {
+    case onQuotaReset(resetsAt: Date, bufferSeconds: TimeInterval = ScheduledContinuation.defaultBufferSeconds)
+    case atTime(Date, waitForQuota: Bool = false)
+    case afterItem(parentID: UUID, condition: DependencyCondition = .threadCompleted, delaySeconds: TimeInterval = 0)
+
+    var scheduledDate: Date? {
+        switch self {
+        case let .onQuotaReset(resetsAt, _): resetsAt
+        case let .atTime(date, _): date
+        case .afterItem: nil
+        }
+    }
+
+    var fireAfter: Date? {
+        switch self {
+        case let .onQuotaReset(resetsAt, bufferSeconds): resetsAt.addingTimeInterval(bufferSeconds)
+        case let .atTime(date, _): date
+        case .afterItem: nil
+        }
+    }
+
+    var parentID: UUID? {
+        if case let .afterItem(parentID, _, _) = self { return parentID }
+        return nil
     }
 }
 
@@ -42,6 +98,11 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
     var repeatOnReset: Bool = false
     var scheduledFor: Date
     var bufferSeconds: TimeInterval
+    var trigger: ScheduleTrigger
+    var cancelOnParentFailure: Bool = true
+    var isPaused: Bool = false
+    var resolvedThreadID: String?
+    var dispatchedAt: Date?
     var status: ContinuationStatus
     let createdAt: Date
     var completedAt: Date?
@@ -57,8 +118,13 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
         model: String? = nil,
         thinkingLevel: String? = nil,
         repeatOnReset: Bool = false,
-        scheduledFor: Date,
+        scheduledFor: Date = Date(),
         bufferSeconds: TimeInterval = Self.defaultBufferSeconds,
+        trigger: ScheduleTrigger? = nil,
+        cancelOnParentFailure: Bool = true,
+        isPaused: Bool = false,
+        resolvedThreadID: String? = nil,
+        dispatchedAt: Date? = nil,
         status: ContinuationStatus = .pending,
         createdAt: Date = Date(),
         completedAt: Date? = nil,
@@ -75,6 +141,11 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
         self.repeatOnReset = repeatOnReset
         self.scheduledFor = scheduledFor
         self.bufferSeconds = bufferSeconds
+        self.trigger = trigger ?? .onQuotaReset(resetsAt: scheduledFor, bufferSeconds: bufferSeconds)
+        self.cancelOnParentFailure = cancelOnParentFailure
+        self.isPaused = isPaused
+        self.resolvedThreadID = resolvedThreadID
+        self.dispatchedAt = dispatchedAt
         self.status = status
         self.createdAt = createdAt
         self.completedAt = completedAt
@@ -82,24 +153,144 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
         self.sentCount = sentCount
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, providerID, target, sessionTitle, prompt, model, thinkingLevel
+        case repeatOnReset, scheduledFor, bufferSeconds, trigger
+        case cancelOnParentFailure, isPaused, resolvedThreadID, dispatchedAt
+        case status, createdAt, completedAt, lastSentAt, sentCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let id = try c.decode(UUID.self, forKey: .id)
+        let providerID = try c.decode(String.self, forKey: .providerID)
+        let target = try c.decode(ContinuationTarget.self, forKey: .target)
+        let sessionTitle = try c.decode(String.self, forKey: .sessionTitle)
+        let prompt = try c.decodeIfPresent(String.self, forKey: .prompt) ?? Self.defaultPrompt
+        let model = try c.decodeIfPresent(String.self, forKey: .model)
+        let thinkingLevel = try c.decodeIfPresent(String.self, forKey: .thinkingLevel)
+        let repeatOnReset = try c.decodeIfPresent(Bool.self, forKey: .repeatOnReset) ?? false
+        let scheduledFor = try c.decodeIfPresent(Date.self, forKey: .scheduledFor) ?? Date()
+        let bufferSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .bufferSeconds) ?? Self.defaultBufferSeconds
+        let trigger = try c.decodeIfPresent(ScheduleTrigger.self, forKey: .trigger)
+            ?? .onQuotaReset(resetsAt: scheduledFor, bufferSeconds: bufferSeconds)
+        let cancelOnParentFailure = try c.decodeIfPresent(Bool.self, forKey: .cancelOnParentFailure) ?? true
+        let isPaused = try c.decodeIfPresent(Bool.self, forKey: .isPaused) ?? false
+        let resolvedThreadID = try c.decodeIfPresent(String.self, forKey: .resolvedThreadID)
+        let dispatchedAt = try c.decodeIfPresent(Date.self, forKey: .dispatchedAt)
+        let status = try c.decode(ContinuationStatus.self, forKey: .status)
+        let createdAt = try c.decode(Date.self, forKey: .createdAt)
+        let completedAt = try c.decodeIfPresent(Date.self, forKey: .completedAt)
+        let lastSentAt = try c.decodeIfPresent(Date.self, forKey: .lastSentAt)
+        let sentCount = try c.decodeIfPresent(Int.self, forKey: .sentCount) ?? 0
+
+        self.init(
+            id: id,
+            providerID: providerID,
+            target: target,
+            sessionTitle: sessionTitle,
+            prompt: prompt,
+            model: model,
+            thinkingLevel: thinkingLevel,
+            repeatOnReset: repeatOnReset,
+            scheduledFor: scheduledFor,
+            bufferSeconds: bufferSeconds,
+            trigger: trigger,
+            cancelOnParentFailure: cancelOnParentFailure,
+            isPaused: isPaused,
+            resolvedThreadID: resolvedThreadID,
+            dispatchedAt: dispatchedAt,
+            status: status,
+            createdAt: createdAt,
+            completedAt: completedAt,
+            lastSentAt: lastSentAt,
+            sentCount: sentCount
+        )
+    }
+
     var fireAfter: Date {
-        scheduledFor.addingTimeInterval(bufferSeconds)
+        trigger.fireAfter ?? scheduledFor.addingTimeInterval(bufferSeconds)
+    }
+
+    var parentID: UUID? {
+        if let triggerParent = trigger.parentID { return triggerParent }
+        if case let .sameThreadAs(parentItemID) = target { return parentItemID }
+        return nil
+    }
+}
+
+struct ContinuationDispatchResult: Equatable, Sendable {
+    var threadID: String?
+
+    init(threadID: String? = nil) {
+        self.threadID = threadID
     }
 }
 
 enum ContinuationPolicy {
-    /// Returns true when a pending continuation is past its reset+buffer time
-    /// and the provider reports it is no longer blocked.
-    static func isReady(_ item: ScheduledContinuation, now: Date, usage: ProviderUsage?) -> Bool {
-        guard item.status == .pending else { return false }
-        guard now >= item.fireAfter else { return false }
-        guard let usage else { return false }
-        return !usage.isBlocked
+    /// Returns true when a pending continuation satisfies its trigger (reset, time, or dependency).
+    static func isReady(
+        _ item: ScheduledContinuation,
+        now: Date,
+        usage: ProviderUsage?,
+        allItems: [ScheduledContinuation] = [],
+        sessions: [AgentSession] = []
+    ) -> Bool {
+        guard item.status == .pending, !item.isPaused else { return false }
+
+        switch item.trigger {
+        case let .onQuotaReset(resetsAt, bufferSeconds):
+            guard now >= resetsAt.addingTimeInterval(bufferSeconds) else { return false }
+            guard let usage else { return false }
+            return !usage.isBlocked
+
+        case let .atTime(date, waitForQuota):
+            guard now >= date else { return false }
+            if waitForQuota {
+                guard let usage else { return false }
+                return !usage.isBlocked
+            }
+            return true
+
+        case let .afterItem(parentID, condition, delaySeconds):
+            guard let parent = allItems.first(where: { $0.id == parentID }) else { return false }
+            guard parent.status == .sent else { return false }
+            switch condition {
+            case .sent:
+                guard let dispatchedAt = parent.dispatchedAt ?? parent.lastSentAt else { return false }
+                return now >= dispatchedAt.addingTimeInterval(delaySeconds)
+            case .threadCompleted, .threadSettled:
+                guard let threadID = parent.resolvedThreadID ?? threadIDFromTarget(parent.target) else {
+                    return false
+                }
+                guard let session = sessions.first(where: { $0.id == threadID }) else { return false }
+                if let dispatchedAt = parent.dispatchedAt ?? parent.lastSentAt,
+                   let updatedAt = session.updatedAt,
+                   updatedAt < dispatchedAt.addingTimeInterval(-1) {
+                    return false
+                }
+                let satisfied: Bool = switch condition {
+                case .threadCompleted: session.state == .completed
+                case .threadSettled: session.state == .completed || session.state == .failed || session.state == .interrupted
+                case .sent: true
+                }
+                guard satisfied else { return false }
+                let referenceTime = session.updatedAt ?? parent.dispatchedAt ?? parent.lastSentAt ?? now
+                return now >= referenceTime.addingTimeInterval(delaySeconds)
+            }
+        }
+    }
+
+    static func threadIDFromTarget(_ target: ContinuationTarget) -> String? {
+        switch target {
+        case let .t3Thread(id), let .codexSession(id): id
+        case .t3NewThread, .sameThreadAs, .t3Webhook: nil
+        }
     }
 }
 
 protocol ContinuationRunner: Sendable {
-    func send(_ continuation: ScheduledContinuation) async throws
+    func send(_ continuation: ScheduledContinuation) async throws -> ContinuationDispatchResult
 }
 
 enum ContinuationRunnerError: LocalizedError {
@@ -107,6 +298,7 @@ enum ContinuationRunnerError: LocalizedError {
     case commandFailed(String, exitCode: Int32, stderr: String)
     case mcpURLUnavailable(String)
     case mcpError(String)
+    case unresolvedParentThread(UUID)
 
     var errorDescription: String? {
         switch self {
@@ -119,6 +311,8 @@ enum ContinuationRunnerError: LocalizedError {
             return "T3 Code MCP URL unavailable: \(detail)"
         case let .mcpError(detail):
             return "T3 Code MCP error: \(detail)"
+        case let .unresolvedParentThread(id):
+            return "Parent item \(id.uuidString.prefix(8)) has no resolved thread ID."
         }
     }
 }
@@ -142,15 +336,76 @@ struct DefaultContinuationRunner: ContinuationRunner {
         UserDefaults.standard.string(forKey: AppSettings.t3MCPTokenKey)
     }
 
-    func send(_ continuation: ScheduledContinuation) async throws {
+    func send(_ continuation: ScheduledContinuation) async throws -> ContinuationDispatchResult {
         switch continuation.target {
         case let .codexSession(id):
             try await sendCodexQueue(threadID: id, message: continuation.prompt, model: continuation.model)
+            return ContinuationDispatchResult(threadID: id)
         case let .t3Thread(id):
             try await sendT3ThreadMessage(threadID: id, message: continuation.prompt)
+            return ContinuationDispatchResult(threadID: id)
+        case let .t3NewThread(projectID, _, title, worktreeBase, branch):
+            let threadID = try await startT3Thread(
+                projectID: projectID,
+                message: continuation.prompt,
+                title: title,
+                providerID: continuation.providerID,
+                model: continuation.model,
+                thinkingLevel: continuation.thinkingLevel,
+                worktreeBase: worktreeBase,
+                branch: branch
+            )
+            return ContinuationDispatchResult(threadID: threadID)
+        case let .sameThreadAs(parentItemID):
+            throw ContinuationRunnerError.unresolvedParentThread(parentItemID)
         case let .t3Webhook(rawURL):
             try await sendT3Webhook(rawURL: rawURL, message: continuation.prompt)
+            return ContinuationDispatchResult(threadID: nil)
         }
+    }
+
+    private func startT3Thread(
+        projectID: String,
+        message: String,
+        title: String?,
+        providerID: String,
+        model: String?,
+        thinkingLevel: String?,
+        worktreeBase: String?,
+        branch: String?
+    ) async throws -> String? {
+        guard let executable = t3Executable() else {
+            throw ContinuationRunnerError.executableNotFound("t3")
+        }
+        var args = ["thread", "start", projectID, "-", "--json"]
+        if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            args.append(contentsOf: ["--title", title])
+        }
+        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+            args.append(contentsOf: ["--provider", providerID, "--model", model])
+            if let thinking = thinkingLevel?.trimmingCharacters(in: .whitespacesAndNewlines), !thinking.isEmpty {
+                let optionKey = providerID == "claude" ? "effort" : "reasoningEffort"
+                args.append(contentsOf: ["--option", "\(optionKey)=\(thinking)"])
+            }
+        }
+        if let worktreeBase = worktreeBase?.trimmingCharacters(in: .whitespacesAndNewlines), !worktreeBase.isEmpty {
+            args.append(contentsOf: ["--worktree", worktreeBase])
+        }
+        if let branch = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !branch.isEmpty {
+            args.append(contentsOf: ["--branch", branch])
+        }
+        let stdout = try await Self.runProcess(
+            executablePath: executable,
+            arguments: args,
+            name: "t3",
+            input: message
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let data = stdout.data(using: .utf8),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            return (json["threadId"] as? String) ?? (json["id"] as? String)
+        }
+        return stdout.isEmpty ? nil : stdout
     }
 
     private func sendCodexQueue(threadID: String, message: String, model: String?) async throws {

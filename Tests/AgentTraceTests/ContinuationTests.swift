@@ -12,11 +12,12 @@ struct ContinuationTests {
             shouldFail = value
         }
 
-        func send(_ continuation: ScheduledContinuation) async throws {
+        func send(_ continuation: ScheduledContinuation) async throws -> ContinuationDispatchResult {
             if shouldFail {
                 throw ContinuationRunnerError.commandFailed("mock", exitCode: 1, stderr: "boom")
             }
             sent.append(continuation)
+            return ContinuationDispatchResult(threadID: ContinuationPolicy.threadIDFromTarget(continuation.target))
         }
 
         func sentIDs() -> [UUID] {
@@ -77,7 +78,8 @@ struct ContinuationTests {
             target: .codexSession(id: "s-1"),
             sessionTitle: "Session 1",
             prompt: "New prompt",
-            resetsAt: resetAt
+            resetsAt: resetAt,
+            replaceExisting: true
         )
 
         #expect(store.pendingItems.count == 1)
@@ -159,6 +161,119 @@ struct ContinuationTests {
             #expect(message.contains("boom"))
         } else {
             Issue.record("Expected failed status")
+        }
+    }
+
+    @Test("Chained new thread + sameThreadAs + afterItem(.threadCompleted) dispatches in order")
+    @MainActor
+    func chainedNewThreadAndSameThread() async {
+        final class RecordingRunner: ContinuationRunner, @unchecked Sendable {
+            private let lock = NSLock()
+            var dispatched: [ScheduledContinuation] = []
+
+            func send(_ continuation: ScheduledContinuation) async throws -> ContinuationDispatchResult {
+                lock.lock()
+                dispatched.append(continuation)
+                lock.unlock()
+                if case .t3NewThread = continuation.target {
+                    return ContinuationDispatchResult(threadID: "new-thread-99")
+                }
+                return ContinuationDispatchResult(threadID: ContinuationPolicy.threadIDFromTarget(continuation.target))
+            }
+        }
+
+        let url = tempStorageURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let runner = RecordingRunner()
+        let store = ContinuationStore(storageURL: url, runner: runner)
+
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = store.schedule(
+            providerID: "codex",
+            target: .t3NewThread(projectID: "proj-1", projectName: "agent-trace", title: "Step 1"),
+            sessionTitle: "Step 1",
+            prompt: "Run step 1",
+            trigger: .atTime(t0, waitForQuota: false)
+        )
+        let second = store.schedule(
+            providerID: "codex",
+            target: .sameThreadAs(parentItemID: first.id),
+            sessionTitle: "Step 2",
+            prompt: "Run step 2",
+            trigger: .afterItem(parentID: first.id, condition: .threadCompleted, delaySeconds: 0)
+        )
+
+        #expect(store.hasCycle(adding: second.id, for: first.id))
+        #expect(!store.hasCycle(adding: first.id, for: second.id))
+
+        // Before t0: nothing fires.
+        await store.evaluateDue(now: t0.addingTimeInterval(-10), sessionsOverride: [])
+        #expect(runner.dispatched.isEmpty)
+
+        // At t0: step 1 fires and resolves thread ID.
+        await store.evaluateDue(now: t0, sessionsOverride: [])
+        #expect(runner.dispatched.count == 1)
+        #expect(store.items.first(where: { $0.id == first.id })?.resolvedThreadID == "new-thread-99")
+
+        // Thread still working: step 2 waits.
+        let working = AgentSession(
+            id: "new-thread-99", providerID: "codex", model: nil, projectID: "proj-1",
+            projectName: "agent-trace", title: "Step 1", state: .working,
+            startedAt: t0, updatedAt: t0.addingTimeInterval(5), openURL: nil, isSubagent: false
+        )
+        await store.evaluateDue(now: t0.addingTimeInterval(10), sessionsOverride: [working])
+        #expect(runner.dispatched.count == 1)
+
+        // Thread completed: step 2 resolves .sameThreadAs -> .t3Thread(id: "new-thread-99") and fires!
+        let completed = AgentSession(
+            id: "new-thread-99", providerID: "codex", model: nil, projectID: "proj-1",
+            projectName: "agent-trace", title: "Step 1", state: .completed,
+            startedAt: t0, updatedAt: t0.addingTimeInterval(20), openURL: nil, isSubagent: false
+        )
+        await store.evaluateDue(now: t0.addingTimeInterval(25), sessionsOverride: [completed])
+        #expect(runner.dispatched.count == 2)
+        if case let .t3Thread(id) = runner.dispatched[1].target {
+            #expect(id == "new-thread-99")
+        } else {
+            Issue.record("Expected resolved .t3Thread target for step 2")
+        }
+    }
+
+    @Test("ScheduleCLI.applyBatch links aliases atomically")
+    func cliBatchAliases() throws {
+        let url = tempStorageURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let specs = [
+            ScheduleCLI.BatchItemSpec(
+                alias: "a",
+                providerID: "codex",
+                targetType: "t3NewThread",
+                projectID: "proj-1",
+                projectName: "agent-trace",
+                title: "First",
+                prompt: "Do A",
+                triggerType: "atTime",
+                at: "2026-12-26T06:00:00Z"
+            ),
+            ScheduleCLI.BatchItemSpec(
+                alias: "b",
+                providerID: "codex",
+                targetType: "sameThreadAs",
+                title: "Second",
+                sameThreadAs: "$a",
+                prompt: "Do B",
+                triggerType: "afterItem",
+                afterItem: "$a",
+                condition: "threadCompleted"
+            ),
+        ]
+        let created = try ScheduleCLI.applyBatch(specs: specs, storageURL: url)
+        #expect(created.count == 2)
+        #expect(created[1].parentID == created[0].id)
+        if case let .sameThreadAs(parentID) = created[1].target {
+            #expect(parentID == created[0].id)
+        } else {
+            Issue.record("Expected sameThreadAs target")
         }
     }
 }

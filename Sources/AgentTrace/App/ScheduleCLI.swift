@@ -1,0 +1,311 @@
+import Foundation
+
+enum ScheduleCLI {
+    struct BatchItemSpec: Decodable {
+        var alias: String?
+        var providerID: String = "codex"
+        var targetType: String // "t3Thread" | "t3NewThread" | "sameThreadAs" | "codexSession" | "t3Webhook"
+        var threadID: String?
+        var projectID: String?
+        var projectName: String?
+        var title: String?
+        var worktreeBase: String?
+        var branch: String?
+        var sameThreadAs: String? // UUID or "$alias"
+        var webhookURL: String?
+        var prompt: String
+        var model: String?
+        var thinkingLevel: String?
+        var triggerType: String // "atTime" | "onQuotaReset" | "afterItem"
+        var at: String? // ISO8601
+        var waitForQuota: Bool?
+        var bufferSeconds: TimeInterval?
+        var afterItem: String? // UUID or "$alias"
+        var condition: String? // "sent" | "threadCompleted" | "threadSettled"
+        var delaySeconds: TimeInterval?
+        var cancelOnParentFailure: Bool?
+        var isPaused: Bool?
+    }
+
+    static func runIfRequested(arguments: [String] = CommandLine.arguments) -> Bool {
+        guard let idx = arguments.firstIndex(of: "--schedule") else { return false }
+        let args = Array(arguments.dropFirst(idx + 1))
+        guard let subcommand = args.first else {
+            printUsage()
+            Foundation.exit(1)
+        }
+        let rest = Array(args.dropFirst())
+        let wantsJSON = rest.contains("--json")
+        let storageURL = flagValue("--storage", in: rest).map(URL.init(fileURLWithPath:))
+            ?? ContinuationStore.defaultStorageURL()
+
+        switch subcommand {
+        case "projects":
+            let projects = T3CodeSessionSource.fetchProjects()
+            if wantsJSON {
+                let payload = projects.map { p in
+                    ["id": p.id, "title": p.title, "workspaceRoot": p.workspaceRoot ?? ""]
+                }
+                printJSON(payload)
+            } else {
+                for p in projects {
+                    print("\(p.id)\t\(p.title)\t\(p.workspaceRoot ?? "")")
+                }
+            }
+            Foundation.exit(0)
+
+        case "list":
+            let items = ContinuationStore.load(from: storageURL)
+            if wantsJSON {
+                printEncodableJSON(items)
+            } else {
+                if items.isEmpty {
+                    print("No scheduled messages.")
+                } else {
+                    for item in items {
+                        print("\(item.id.uuidString)\t\(item.status)\t\(item.providerID)\t\(item.sessionTitle)\t\(item.prompt.prefix(60))")
+                    }
+                }
+            }
+            Foundation.exit(0)
+
+        case "batch":
+            guard let fileArg = flagValue("--file", in: rest) else {
+                fputs("AgentTrace: --file <path|-> is required\n", stderr)
+                Foundation.exit(1)
+            }
+            let data: Data
+            if fileArg == "-" {
+                data = FileHandle.standardInput.readDataToEndOfFile()
+            } else {
+                guard let loaded = try? Data(contentsOf: URL(fileURLWithPath: fileArg)) else {
+                    fputs("AgentTrace: could not read \(fileArg)\n", stderr)
+                    Foundation.exit(1)
+                }
+                data = loaded
+            }
+            guard let specs = try? JSONDecoder().decode([BatchItemSpec].self, from: data) else {
+                fputs("AgentTrace: invalid batch JSON\n", stderr)
+                Foundation.exit(1)
+            }
+            do {
+                let created = try applyBatch(specs: specs, storageURL: storageURL)
+                if wantsJSON {
+                    printEncodableJSON(created)
+                } else {
+                    for item in created {
+                        print(item.id.uuidString)
+                    }
+                }
+                Foundation.exit(0)
+            } catch {
+                fputs("AgentTrace: \(error.localizedDescription)\n", stderr)
+                Foundation.exit(1)
+            }
+
+        case "cancel":
+            guard let rawID = rest.first(where: { !$0.hasPrefix("-") }), let id = UUID(uuidString: rawID) else {
+                fputs("AgentTrace: valid UUID required\n", stderr)
+                Foundation.exit(1)
+            }
+            let cascade = rest.contains("--cascade")
+            var items = ContinuationStore.load(from: storageURL)
+            guard let i = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else {
+                fputs("AgentTrace: pending item not found\n", stderr)
+                Foundation.exit(1)
+            }
+            items[i].status = .cancelled
+            items[i].completedAt = Date()
+            if cascade {
+                func cancelChildren(of parentID: UUID) {
+                    for idx in items.indices where items[idx].status == .pending && items[idx].parentID == parentID {
+                        items[idx].status = .cancelled
+                        items[idx].completedAt = Date()
+                        cancelChildren(of: items[idx].id)
+                    }
+                }
+                cancelChildren(of: id)
+            }
+            ContinuationStore.save(items, to: storageURL)
+            notifyApp()
+            if wantsJSON { printEncodableJSON(items[i]) } else { print("Cancelled \(id.uuidString)") }
+            Foundation.exit(0)
+
+        case "pause", "resume":
+            guard let rawID = rest.first(where: { !$0.hasPrefix("-") }), let id = UUID(uuidString: rawID) else {
+                fputs("AgentTrace: valid UUID required\n", stderr)
+                Foundation.exit(1)
+            }
+            var items = ContinuationStore.load(from: storageURL)
+            guard let i = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else {
+                fputs("AgentTrace: pending item not found\n", stderr)
+                Foundation.exit(1)
+            }
+            items[i].isPaused = (subcommand == "pause")
+            ContinuationStore.save(items, to: storageURL)
+            notifyApp()
+            if wantsJSON { printEncodableJSON(items[i]) } else { print("\(subcommand == "pause" ? "Paused" : "Resumed") \(id.uuidString)") }
+            Foundation.exit(0)
+
+        default:
+            printUsage()
+            Foundation.exit(1)
+        }
+    }
+
+    static func applyBatch(specs: [BatchItemSpec], storageURL: URL) throws -> [ScheduledContinuation] {
+        var existing = ContinuationStore.load(from: storageURL)
+        var aliasMap: [String: UUID] = [:]
+        var created: [ScheduledContinuation] = []
+
+        // Pre-assign UUIDs so aliases can be resolved in order.
+        let ids = specs.map { _ in UUID() }
+        for (i, spec) in specs.enumerated() {
+            if let alias = spec.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+                aliasMap[alias] = ids[i]
+            }
+        }
+
+        func resolveID(_ raw: String?) -> UUID? {
+            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+            if raw.hasPrefix("$") {
+                return aliasMap[String(raw.dropFirst())]
+            }
+            return UUID(uuidString: raw)
+        }
+
+        for (i, spec) in specs.enumerated() {
+            let target: ContinuationTarget
+            let sessionTitle: String
+            switch spec.targetType {
+            case "t3Thread":
+                guard let threadID = spec.threadID, !threadID.isEmpty else {
+                    throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing threadID for t3Thread"])
+                }
+                target = .t3Thread(id: threadID)
+                sessionTitle = spec.title ?? threadID
+            case "t3NewThread":
+                guard let projectID = spec.projectID, !projectID.isEmpty else {
+                    throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing projectID for t3NewThread"])
+                }
+                let pName = spec.projectName ?? projectID
+                target = .t3NewThread(
+                    projectID: projectID,
+                    projectName: pName,
+                    title: spec.title,
+                    worktreeBase: spec.worktreeBase,
+                    branch: spec.branch
+                )
+                sessionTitle = spec.title ?? "New thread (\(pName))"
+            case "sameThreadAs":
+                guard let parentID = resolveID(spec.sameThreadAs) else {
+                    throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid sameThreadAs reference"])
+                }
+                target = .sameThreadAs(parentItemID: parentID)
+                sessionTitle = spec.title ?? "Same thread"
+            case "codexSession":
+                guard let threadID = spec.threadID, !threadID.isEmpty else {
+                    throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing threadID for codexSession"])
+                }
+                target = .codexSession(id: threadID)
+                sessionTitle = spec.title ?? threadID
+            case "t3Webhook":
+                guard let url = spec.webhookURL, !url.isEmpty else {
+                    throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Missing webhookURL for t3Webhook"])
+                }
+                target = .t3Webhook(url: url)
+                sessionTitle = spec.title ?? "T3 Webhook"
+            default:
+                throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unknown targetType: \(spec.targetType)"])
+            }
+
+            let trigger: ScheduleTrigger
+            let scheduledDate: Date
+            switch spec.triggerType {
+            case "atTime":
+                guard let raw = spec.at, let date = ISO8601Timestamp.date(from: raw) else {
+                    throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid or missing ISO8601 'at' for atTime"])
+                }
+                trigger = .atTime(date, waitForQuota: spec.waitForQuota ?? false)
+                scheduledDate = date
+            case "onQuotaReset":
+                let date = spec.at.flatMap(ISO8601Timestamp.date(from:)) ?? Date()
+                trigger = .onQuotaReset(resetsAt: date, bufferSeconds: spec.bufferSeconds ?? ScheduledContinuation.defaultBufferSeconds)
+                scheduledDate = date
+            case "afterItem":
+                guard let parentID = resolveID(spec.afterItem) else {
+                    throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid afterItem reference"])
+                }
+                let cond = DependencyCondition(rawValue: spec.condition ?? "threadCompleted") ?? .threadCompleted
+                trigger = .afterItem(parentID: parentID, condition: cond, delaySeconds: spec.delaySeconds ?? 0)
+                scheduledDate = Date()
+            default:
+                throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unknown triggerType: \(spec.triggerType)"])
+            }
+
+            let item = ScheduledContinuation(
+                id: ids[i],
+                providerID: spec.providerID,
+                target: target,
+                sessionTitle: sessionTitle,
+                prompt: spec.prompt,
+                model: spec.model,
+                thinkingLevel: spec.thinkingLevel,
+                scheduledFor: scheduledDate,
+                bufferSeconds: spec.bufferSeconds ?? ScheduledContinuation.defaultBufferSeconds,
+                trigger: trigger,
+                cancelOnParentFailure: spec.cancelOnParentFailure ?? true,
+                isPaused: spec.isPaused ?? false
+            )
+            created.append(item)
+        }
+
+        existing.append(contentsOf: created)
+        ContinuationStore.save(existing, to: storageURL)
+        notifyApp()
+        return created
+    }
+
+    private static func notifyApp() {
+        DistributedNotificationCenter.default().postNotificationName(
+            ContinuationStore.distributedDidChangeNotification,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
+    }
+
+    private static func flagValue(_ flag: String, in args: [String]) -> String? {
+        guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+        return args[i + 1]
+    }
+
+    private static func printJSON(_ value: Any) {
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]),
+              let text = String(data: data, encoding: .utf8)
+        else { return }
+        print(text)
+    }
+
+    private static func printEncodableJSON<T: Encodable>(_ value: T) {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(value),
+              let text = String(data: data, encoding: .utf8)
+        else { return }
+        print(text)
+    }
+
+    private static func printUsage() {
+        fputs("""
+        Usage: AgentTrace --schedule <command> [options]
+          projects [--json]
+          list [--json]
+          batch --file <path|-> [--json]
+          pause <uuid> [--json]
+          resume <uuid> [--json]
+          cancel <uuid> [--cascade] [--json]
+        """, stderr)
+    }
+}

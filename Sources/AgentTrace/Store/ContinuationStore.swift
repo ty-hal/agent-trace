@@ -5,14 +5,17 @@ final class ContinuationStore {
     static let shared = ContinuationStore()
 
     static let didChangeNotification = Notification.Name("AgentTraceContinuationStoreDidChange")
+    nonisolated static let distributedDidChangeNotification = Notification.Name("com.agenttrace.continuationsDidChange")
 
     private(set) var items: [ScheduledContinuation] = []
 
     private let storageURL: URL
     private let runner: any ContinuationRunner
     private weak var usageStore: UsageStore?
+    private weak var sessionStore: SessionStore?
     private var timer: DispatchSourceTimer?
     private var observers: [NSObjectProtocol] = []
+    private var distributedObserver: NSObjectProtocol?
     private var isEvaluating = false
 
     private let pollInterval: TimeInterval = 30
@@ -35,7 +38,7 @@ final class ContinuationStore {
     }
 
     var pendingItems: [ScheduledContinuation] {
-        items.filter { $0.status == .pending }
+        orderedItems(items.filter { $0.status == .pending })
     }
 
     var hasPending: Bool {
@@ -46,8 +49,38 @@ final class ContinuationStore {
         items.first { $0.status == .pending && $0.target.sessionID == sessionID }
     }
 
-    func start(usageStore: UsageStore) {
+    /// Returns items sorted topologically (parents before dependents) and chronologically.
+    func orderedItems(_ source: [ScheduledContinuation]) -> [ScheduledContinuation] {
+        let byID = Dictionary(uniqueKeysWithValues: source.map { ($0.id, $0) })
+        var visited = Set<UUID>()
+        var result: [ScheduledContinuation] = []
+
+        func visit(_ item: ScheduledContinuation) {
+            guard !visited.contains(item.id) else { return }
+            visited.insert(item.id)
+            if let parentID = item.parentID, let parent = byID[parentID] {
+                visit(parent)
+            }
+            result.append(item)
+        }
+
+        let sorted = source.sorted { lhs, rhs in
+            let lDate = lhs.trigger.fireAfter ?? lhs.createdAt
+            let rDate = rhs.trigger.fireAfter ?? rhs.createdAt
+            if lDate != rDate { return lDate < rDate }
+            return lhs.createdAt < rhs.createdAt
+        }
+        for item in sorted {
+            visit(item)
+        }
+        return result
+    }
+
+    func start(usageStore: UsageStore, sessionStore: SessionStore? = nil) {
         self.usageStore = usageStore
+        if let sessionStore {
+            self.sessionStore = sessionStore
+        }
         guard observers.isEmpty else {
             rescheduleTimer()
             return
@@ -61,6 +94,33 @@ final class ContinuationStore {
                 await self?.evaluateDue()
             }
         })
+        if let sessionStore = self.sessionStore {
+            observers.append(NotificationCenter.default.addObserver(
+                forName: SessionStore.didChangeNotification,
+                object: sessionStore,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    await self?.evaluateDue()
+                }
+            })
+        }
+        distributedObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Self.distributedDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reloadFromDisk()
+            }
+        }
+        rescheduleTimer()
+        Task { await evaluateDue() }
+    }
+
+    func reloadFromDisk() {
+        items = Self.load(from: storageURL)
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         rescheduleTimer()
         Task { await evaluateDue() }
     }
@@ -74,10 +134,16 @@ final class ContinuationStore {
         model: String? = nil,
         thinkingLevel: String? = nil,
         repeatOnReset: Bool = false,
-        resetsAt: Date
+        resetsAt: Date = Date(),
+        trigger: ScheduleTrigger? = nil,
+        cancelOnParentFailure: Bool = true,
+        isPaused: Bool = false,
+        replaceExisting: Bool = false
     ) -> ScheduledContinuation {
-        // Replace any existing pending continuation for the same session.
-        items.removeAll { $0.status == .pending && $0.target.sessionID == target.sessionID }
+        if replaceExisting {
+            items.removeAll { $0.status == .pending && $0.target.sessionID == target.sessionID }
+        }
+        let resolvedTrigger = trigger ?? .onQuotaReset(resetsAt: resetsAt, bufferSeconds: ScheduledContinuation.defaultBufferSeconds)
         let entry = ScheduledContinuation(
             providerID: providerID,
             target: target,
@@ -86,7 +152,10 @@ final class ContinuationStore {
             model: model,
             thinkingLevel: thinkingLevel,
             repeatOnReset: repeatOnReset,
-            scheduledFor: resetsAt
+            scheduledFor: resolvedTrigger.scheduledDate ?? resetsAt,
+            trigger: resolvedTrigger,
+            cancelOnParentFailure: cancelOnParentFailure,
+            isPaused: isPaused
         )
         items.append(entry)
         persistAndNotify()
@@ -94,12 +163,52 @@ final class ContinuationStore {
         return entry
     }
 
-    func cancel(id: UUID) {
+    func hasCycle(adding parentID: UUID, for childID: UUID) -> Bool {
+        var current: UUID? = parentID
+        var seen = Set<UUID>([childID])
+        while let id = current {
+            if seen.contains(id) { return true }
+            seen.insert(id)
+            current = items.first(where: { $0.id == id })?.parentID
+        }
+        return false
+    }
+
+    func pause(id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { return }
+        items[index].isPaused = true
+        persistAndNotify()
+        rescheduleTimer()
+    }
+
+    func resume(id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { return }
+        items[index].isPaused = false
+        persistAndNotify()
+        rescheduleTimer()
+        Task { await evaluateDue() }
+    }
+
+    func cancel(id: UUID, cascade: Bool = false) {
         guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { return }
         items[index].status = .cancelled
         items[index].completedAt = Date()
+        if cascade {
+            cancelDependents(of: id)
+        }
         persistAndNotify()
         rescheduleTimer()
+    }
+
+    private func cancelDependents(of parentID: UUID) {
+        let childIDs = items.filter { $0.status == .pending && $0.parentID == parentID }.map(\.id)
+        for childID in childIDs {
+            if let idx = items.firstIndex(where: { $0.id == childID }) {
+                items[idx].status = .cancelled
+                items[idx].completedAt = Date()
+                cancelDependents(of: childID)
+            }
+        }
     }
 
     func remove(id: UUID) {
@@ -110,13 +219,27 @@ final class ContinuationStore {
         rescheduleTimer()
     }
 
+    func runNow(id: UUID, now: Date = Date()) async {
+        guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { return }
+        await dispatchItem(at: index, now: now, usageProvider: { [weak self] providerID in
+            guard let store = self?.usageStore,
+                  let provider = store.providers.first(where: { $0.id == providerID })
+            else { return nil }
+            return store.state(for: provider).displayedUsage
+        })
+        rescheduleTimer()
+    }
+
     func evaluateDue(
         now: Date = Date(),
+        sessionsOverride: [AgentSession]? = nil,
         usageProvider: ((String) -> ProviderUsage?)? = nil
     ) async {
         guard !isEvaluating else { return }
         isEvaluating = true
         defer { isEvaluating = false }
+
+        propagateParentFailures(now: now)
 
         let resolveUsage: (String) -> ProviderUsage? = usageProvider ?? { [weak self] providerID in
             guard let store = self?.usageStore,
@@ -124,62 +247,148 @@ final class ContinuationStore {
             else { return nil }
             return store.state(for: provider).displayedUsage
         }
+        let sessions = sessionsOverride ?? sessionStore?.sessions ?? []
 
         let dueIDs = items
-            .filter { ContinuationPolicy.isReady($0, now: now, usage: resolveUsage($0.providerID)) }
+            .filter {
+                ContinuationPolicy.isReady(
+                    $0,
+                    now: now,
+                    usage: resolveUsage($0.providerID),
+                    allItems: items,
+                    sessions: sessions
+                )
+            }
             .map(\.id)
 
         guard !dueIDs.isEmpty else { return }
 
         for id in dueIDs {
             guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { continue }
-            items[index].status = .running
-            let item = items[index]
-            persistAndNotify()
-
-            do {
-                try await runner.send(item)
-                if let doneIndex = items.firstIndex(where: { $0.id == id }) {
-                    items[doneIndex].lastSentAt = now
-                    items[doneIndex].sentCount += 1
-                    if items[doneIndex].repeatOnReset {
-                        let usage = resolveUsage(items[doneIndex].providerID)
-                        let nextReset = [usage?.fiveHour?.resetsAt, usage?.weekly?.resetsAt, usage?.monthly?.resetsAt]
-                            .compactMap { $0 }
-                            .filter { $0 > now.addingTimeInterval(60) }
-                            .min()
-                            ?? now.addingTimeInterval(5 * 60 * 60)
-                        items[doneIndex].scheduledFor = nextReset
-                        items[doneIndex].status = .pending
-                    } else {
-                        items[doneIndex].status = .sent
-                        items[doneIndex].completedAt = now
-                    }
-                }
-            } catch {
-                if let failIndex = items.firstIndex(where: { $0.id == id }) {
-                    items[failIndex].status = .failed(error.localizedDescription)
-                    items[failIndex].completedAt = Date()
-                }
-            }
-            persistAndNotify()
+            await dispatchItem(at: index, now: now, usageProvider: resolveUsage)
         }
         rescheduleTimer()
+    }
+
+    private func propagateParentFailures(now: Date) {
+        var changed = false
+        for idx in items.indices where items[idx].status == .pending && items[idx].cancelOnParentFailure {
+            guard let parentID = items[idx].parentID,
+                  let parent = items.first(where: { $0.id == parentID })
+            else { continue }
+            switch parent.status {
+            case .failed:
+                items[idx].status = .failed("Parent item failed")
+                items[idx].completedAt = now
+                changed = true
+            case .cancelled:
+                items[idx].status = .cancelled
+                items[idx].completedAt = now
+                changed = true
+            default:
+                break
+            }
+        }
+        if changed {
+            persistAndNotify()
+        }
+    }
+
+    private func dispatchItem(
+        at index: Int,
+        now: Date,
+        usageProvider: (String) -> ProviderUsage?
+    ) async {
+        let id = items[index].id
+        items[index].status = .running
+        var itemToSend = items[index]
+        persistAndNotify()
+
+        if case let .sameThreadAs(parentID) = itemToSend.target {
+            guard let parent = items.first(where: { $0.id == parentID }),
+                  let threadID = parent.resolvedThreadID ?? ContinuationPolicy.threadIDFromTarget(parent.target)
+            else {
+                if let failIndex = items.firstIndex(where: { $0.id == id }) {
+                    items[failIndex].status = .failed("Parent item has no resolved thread ID.")
+                    items[failIndex].completedAt = Date()
+                    persistAndNotify()
+                }
+                return
+            }
+            itemToSend = ScheduledContinuation(
+                id: itemToSend.id,
+                providerID: itemToSend.providerID,
+                target: .t3Thread(id: threadID),
+                sessionTitle: itemToSend.sessionTitle,
+                prompt: itemToSend.prompt,
+                model: itemToSend.model,
+                thinkingLevel: itemToSend.thinkingLevel,
+                repeatOnReset: itemToSend.repeatOnReset,
+                scheduledFor: itemToSend.scheduledFor,
+                bufferSeconds: itemToSend.bufferSeconds,
+                trigger: itemToSend.trigger,
+                cancelOnParentFailure: itemToSend.cancelOnParentFailure,
+                isPaused: itemToSend.isPaused,
+                resolvedThreadID: threadID,
+                dispatchedAt: itemToSend.dispatchedAt,
+                status: itemToSend.status,
+                createdAt: itemToSend.createdAt,
+                completedAt: itemToSend.completedAt,
+                lastSentAt: itemToSend.lastSentAt,
+                sentCount: itemToSend.sentCount
+            )
+        }
+
+        do {
+            let result = try await runner.send(itemToSend)
+            if let doneIndex = items.firstIndex(where: { $0.id == id }) {
+                items[doneIndex].dispatchedAt = now
+                items[doneIndex].lastSentAt = now
+                items[doneIndex].sentCount += 1
+                items[doneIndex].resolvedThreadID = result.threadID
+                    ?? ContinuationPolicy.threadIDFromTarget(itemToSend.target)
+                if items[doneIndex].repeatOnReset {
+                    let usage = usageProvider(items[doneIndex].providerID)
+                    let nextReset = [usage?.fiveHour?.resetsAt, usage?.weekly?.resetsAt, usage?.monthly?.resetsAt]
+                        .compactMap { $0 }
+                        .filter { $0 > now.addingTimeInterval(60) }
+                        .min()
+                        ?? now.addingTimeInterval(5 * 60 * 60)
+                    items[doneIndex].scheduledFor = nextReset
+                    items[doneIndex].trigger = .onQuotaReset(resetsAt: nextReset, bufferSeconds: items[doneIndex].bufferSeconds)
+                    items[doneIndex].status = .pending
+                } else {
+                    items[doneIndex].status = .sent
+                    items[doneIndex].completedAt = now
+                }
+            }
+        } catch {
+            if let failIndex = items.firstIndex(where: { $0.id == id }) {
+                items[failIndex].status = .failed(error.localizedDescription)
+                items[failIndex].completedAt = Date()
+            }
+        }
+        persistAndNotify()
     }
 
     private func rescheduleTimer() {
         timer?.cancel()
         timer = nil
-        guard let nextFire = pendingItems.map(\.fireAfter).min() else { return }
+
+        let activePending = pendingItems.filter { !$0.isPaused }
+        guard !activePending.isEmpty else { return }
+
+        let nextDates = activePending.compactMap(\.trigger.fireAfter)
+        let hasDependencyWait = activePending.contains { $0.trigger.parentID != nil }
 
         let now = Date()
-        let delay = max(1, nextFire.timeIntervalSince(now))
+        let earliestDelay = nextDates.map { max(1, $0.timeIntervalSince(now)) }.min()
+        let delay = earliestDelay ?? (hasDependencyWait ? pollInterval : pollInterval)
+
         let source = DispatchSource.makeTimerSource(queue: .main)
-        if delay > pollInterval {
-            // One-shot wakeup right at the earliest fireAfter instead of waking every 30s for hours.
-            source.schedule(deadline: .now() + delay, leeway: .seconds(2))
+        if !hasDependencyWait, let earliestDelay, earliestDelay > pollInterval {
+            source.schedule(deadline: .now() + earliestDelay, leeway: .seconds(2))
         } else {
-            // Near or past fireAfter: poll every 30s until provider unblocks.
             source.schedule(deadline: .now() + min(delay, pollInterval), repeating: pollInterval, leeway: .seconds(2))
         }
         source.setEventHandler { [weak self] in
@@ -195,16 +404,22 @@ final class ContinuationStore {
     private func persistAndNotify() {
         Self.save(items, to: storageURL)
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        DistributedNotificationCenter.default().postNotificationName(
+            Self.distributedDidChangeNotification,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
     }
 
-    private static func load(from url: URL) -> [ScheduledContinuation] {
+    nonisolated static func load(from url: URL) -> [ScheduledContinuation] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([ScheduledContinuation].self, from: data)) ?? []
     }
 
-    private static func save(_ items: [ScheduledContinuation], to url: URL) {
+    nonisolated static func save(_ items: [ScheduledContinuation], to url: URL) {
         let dir = url.deletingLastPathComponent()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()

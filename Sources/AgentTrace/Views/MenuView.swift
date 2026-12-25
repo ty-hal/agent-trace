@@ -332,9 +332,9 @@ final class MenuViewController: NSViewController {
                             self?.settings.selectedCodexAccountID = id
                         },
                         pendingResumes: pendingResumes,
-                        onScheduleResume: resetAt == nil && pendingResumes.isEmpty ? nil : { [weak self] in
+                        onScheduleResume: { [weak self] in
                             guard let self else { return }
-                            let targetReset = resetAt ?? Date().addingTimeInterval(60)
+                            let targetReset = resetAt ?? Date().addingTimeInterval(3600)
                             self.presentScheduleResumeDialog(for: provider, resetAt: targetReset)
                         },
                         onCancelResume: { id in
@@ -434,6 +434,8 @@ final class MenuViewController: NSViewController {
     private final class ResumeTargetChoice: NSObject {
         enum Kind {
             case t3Thread(AgentSession)
+            case t3NewThread(T3ProjectRecord)
+            case sameThreadAs(UUID, String)
             case t3Webhook
             case codexSession(id: String, title: String)
             case customCodex
@@ -582,7 +584,7 @@ final class MenuViewController: NSViewController {
                 case .t3Webhook:
                     isCustom = true
                     customIDField.placeholderString = "https://... (T3 Code webhook URL)"
-                case .t3Thread, .codexSession:
+                case .t3Thread, .t3NewThread, .sameThreadAs, .codexSession:
                     isCustom = false
                 }
             } else {
@@ -668,6 +670,8 @@ final class MenuViewController: NSViewController {
         let recentT3 = sessionStore.sessions
             .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
         let recentCodex = Self.loadRecentCodexSessions(limit: nil)
+        let projects = T3CodeSessionSource.fetchProjects()
+        let existingPending = ContinuationStore.shared.pendingItems
 
         let searchField = NSSearchField()
         searchField.placeholderString = "Search T3 or Codex chats…"
@@ -676,6 +680,14 @@ final class MenuViewController: NSViewController {
 
         let targetPopup = NSPopUpButton()
         targetPopup.translatesAutoresizingMaskIntoConstraints = false
+        for project in projects {
+            targetPopup.addItem(withTitle: "New thread: \(project.title)")
+            targetPopup.lastItem?.representedObject = ResumeTargetChoice(.t3NewThread(project))
+        }
+        for pending in existingPending {
+            targetPopup.addItem(withTitle: "Same thread as: \(pending.sessionTitle)")
+            targetPopup.lastItem?.representedObject = ResumeTargetChoice(.sameThreadAs(pending.id, pending.sessionTitle))
+        }
         for session in recentT3.prefix(15) {
             targetPopup.addItem(withTitle: "T3: \(session.title) (\(session.projectName))")
             targetPopup.lastItem?.representedObject = ResumeTargetChoice(.t3Thread(session))
@@ -774,10 +786,92 @@ final class MenuViewController: NSViewController {
         repeatCheckbox.state = .off
         repeatCheckbox.translatesAutoresizingMaskIntoConstraints = false
 
+        let triggerPopup = NSPopUpButton()
+        triggerPopup.translatesAutoresizingMaskIntoConstraints = false
+        triggerPopup.addItem(withTitle: "On usage reset")
+        triggerPopup.addItem(withTitle: "At specific time")
+        if !existingPending.isEmpty {
+            triggerPopup.addItem(withTitle: "After queued message")
+        }
+
+        let datePicker = NSDatePicker()
+        datePicker.datePickerElements = [.yearMonthDay, .hourMinute]
+        datePicker.dateValue = resetAt
+        datePicker.translatesAutoresizingMaskIntoConstraints = false
+        datePicker.isHidden = true
+
+        let parentPopup = NSPopUpButton()
+        parentPopup.translatesAutoresizingMaskIntoConstraints = false
+        for pending in existingPending {
+            parentPopup.addItem(withTitle: "After: \(pending.sessionTitle)")
+            parentPopup.lastItem?.representedObject = pending.id as AnyObject
+        }
+        parentPopup.isHidden = true
+
+        let conditionPopup = NSPopUpButton()
+        conditionPopup.translatesAutoresizingMaskIntoConstraints = false
+        for cond in DependencyCondition.allCases {
+            conditionPopup.addItem(withTitle: cond.displayName)
+            conditionPopup.lastItem?.representedObject = cond.rawValue as AnyObject
+        }
+        conditionPopup.isHidden = true
+
+        final class TriggerVisibilityHandler: NSObject {
+            let triggerPopup: NSPopUpButton
+            let datePicker: NSDatePicker
+            let parentPopup: NSPopUpButton
+            let conditionPopup: NSPopUpButton
+            let hasPending: Bool
+            let alert: NSAlert
+
+            init(
+                triggerPopup: NSPopUpButton,
+                datePicker: NSDatePicker,
+                parentPopup: NSPopUpButton,
+                conditionPopup: NSPopUpButton,
+                hasPending: Bool,
+                alert: NSAlert
+            ) {
+                self.triggerPopup = triggerPopup
+                self.datePicker = datePicker
+                self.parentPopup = parentPopup
+                self.conditionPopup = conditionPopup
+                self.hasPending = hasPending
+                self.alert = alert
+            }
+
+            @objc func triggerChanged() {
+                let idx = triggerPopup.indexOfSelectedItem
+                datePicker.isHidden = (idx != 1)
+                let showAfter = hasPending && (idx == 2)
+                parentPopup.isHidden = !showAfter
+                conditionPopup.isHidden = !showAfter
+                alert.layout()
+            }
+        }
+
+        let triggerHandler = TriggerVisibilityHandler(
+            triggerPopup: triggerPopup,
+            datePicker: datePicker,
+            parentPopup: parentPopup,
+            conditionPopup: conditionPopup,
+            hasPending: !existingPending.isEmpty,
+            alert: alert
+        )
+        triggerPopup.target = triggerHandler
+        triggerPopup.action = #selector(TriggerVisibilityHandler.triggerChanged)
+
         stack.addArrangedSubview(NSTextField(labelWithString: "Target thread / session"))
         stack.addArrangedSubview(targetPopup)
         stack.addArrangedSubview(searchField)
         stack.addArrangedSubview(customIDField)
+        stack.addArrangedSubview(NSTextField(labelWithString: "When to send"))
+        stack.addArrangedSubview(triggerPopup)
+        stack.addArrangedSubview(datePicker)
+        if !existingPending.isEmpty {
+            stack.addArrangedSubview(parentPopup)
+            stack.addArrangedSubview(conditionPopup)
+        }
         stack.addArrangedSubview(NSTextField(labelWithString: "Model"))
         stack.addArrangedSubview(modelPopup)
         stack.addArrangedSubview(NSTextField(labelWithString: "Thinking level"))
@@ -796,6 +890,8 @@ final class MenuViewController: NSViewController {
             targetPopup.widthAnchor.constraint(equalTo: stack.widthAnchor),
             searchField.widthAnchor.constraint(equalTo: stack.widthAnchor),
             customIDField.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            triggerPopup.widthAnchor.constraint(equalTo: stack.widthAnchor),
+            datePicker.widthAnchor.constraint(equalTo: stack.widthAnchor),
             modelPopup.widthAnchor.constraint(equalTo: stack.widthAnchor),
             thinkingPopup.widthAnchor.constraint(equalTo: stack.widthAnchor),
             promptScroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -846,7 +942,7 @@ final class MenuViewController: NSViewController {
         }
 
         NSApp.activate(ignoringOtherApps: true)
-        let response = withExtendedLifetime(handler) {
+        let response = withExtendedLifetime((handler, triggerHandler)) {
             alert.runModal()
         }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
@@ -860,8 +956,48 @@ final class MenuViewController: NSViewController {
         let selectedThinking = thinkingPopup.selectedItem?.representedObject as? String
         let repeatOnReset = (repeatCheckbox.state == .on)
 
+        let selectedTrigger: ScheduleTrigger
+        switch triggerPopup.indexOfSelectedItem {
+        case 1:
+            selectedTrigger = .atTime(datePicker.dateValue, waitForQuota: false)
+        case 2:
+            if let parentID = parentPopup.selectedItem?.representedObject as? UUID {
+                let rawCond = conditionPopup.selectedItem?.representedObject as? String
+                let cond = rawCond.flatMap(DependencyCondition.init(rawValue:)) ?? .threadCompleted
+                selectedTrigger = .afterItem(parentID: parentID, condition: cond, delaySeconds: 0)
+            } else {
+                selectedTrigger = .onQuotaReset(resetsAt: resetAt, bufferSeconds: ScheduledContinuation.defaultBufferSeconds)
+            }
+        default:
+            selectedTrigger = .onQuotaReset(resetsAt: resetAt, bufferSeconds: ScheduledContinuation.defaultBufferSeconds)
+        }
+
         guard let choice = handler.selectedChoice else { return }
         switch choice.kind {
+        case let .t3NewThread(project):
+            ContinuationStore.shared.schedule(
+                providerID: provider.id,
+                target: .t3NewThread(projectID: project.id, projectName: project.title),
+                sessionTitle: "New thread (\(project.title))",
+                prompt: finalPrompt,
+                model: selectedModel,
+                thinkingLevel: selectedThinking,
+                repeatOnReset: repeatOnReset,
+                resetsAt: resetAt,
+                trigger: selectedTrigger
+            )
+        case let .sameThreadAs(parentID, parentTitle):
+            ContinuationStore.shared.schedule(
+                providerID: provider.id,
+                target: .sameThreadAs(parentItemID: parentID),
+                sessionTitle: "Same thread: \(parentTitle)",
+                prompt: finalPrompt,
+                model: selectedModel,
+                thinkingLevel: selectedThinking,
+                repeatOnReset: repeatOnReset,
+                resetsAt: resetAt,
+                trigger: selectedTrigger
+            )
         case let .t3Thread(session):
             ContinuationStore.shared.schedule(
                 providerID: provider.id,
@@ -871,7 +1007,8 @@ final class MenuViewController: NSViewController {
                 model: selectedModel,
                 thinkingLevel: selectedThinking,
                 repeatOnReset: repeatOnReset,
-                resetsAt: resetAt
+                resetsAt: resetAt,
+                trigger: selectedTrigger
             )
         case let .codexSession(id, title):
             ContinuationStore.shared.schedule(
@@ -882,7 +1019,8 @@ final class MenuViewController: NSViewController {
                 model: selectedModel,
                 thinkingLevel: selectedThinking,
                 repeatOnReset: repeatOnReset,
-                resetsAt: resetAt
+                resetsAt: resetAt,
+                trigger: selectedTrigger
             )
         case .t3Webhook:
             let webhookURL = customIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -895,7 +1033,8 @@ final class MenuViewController: NSViewController {
                 model: selectedModel,
                 thinkingLevel: selectedThinking,
                 repeatOnReset: repeatOnReset,
-                resetsAt: resetAt
+                resetsAt: resetAt,
+                trigger: selectedTrigger
             )
         case .customCodex:
             let customID = customIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -908,7 +1047,8 @@ final class MenuViewController: NSViewController {
                 model: selectedModel,
                 thinkingLevel: selectedThinking,
                 repeatOnReset: repeatOnReset,
-                resetsAt: resetAt
+                resetsAt: resetAt,
+                trigger: selectedTrigger
             )
         }
     }

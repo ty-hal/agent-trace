@@ -12,6 +12,9 @@ swift run                          # run unbundled for dev (shows in Dock; resou
 ./Scripts/build-app.sh release     # build the real menu-bar app -> build/Agent Trace.app (ad-hoc signed)
 open "build/Agent Trace.app"          # launch it
 ./Scripts/make-icon.sh             # regenerate Assets/AppIcon.icns from the Graphite AI Quota PNG
+"build/Agent Trace.app/Contents/MacOS/AgentTrace" --schedule projects --json
+"build/Agent Trace.app/Contents/MacOS/AgentTrace" --schedule list --json
+"build/Agent Trace.app/Contents/MacOS/AgentTrace" --schedule batch --file chain.json --json
 ```
 
 There is no linter configured. Run `make test`, then verify app-facing changes by

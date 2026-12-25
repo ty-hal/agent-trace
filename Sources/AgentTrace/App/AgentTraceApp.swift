@@ -10,6 +10,7 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
 
     static func main() {
         if UsageCLI.runIfRequested() { return }
+        if ScheduleCLI.runIfRequested() { return }
         let app = NSApplication.shared
         let delegate = AgentTraceApp()
         app.delegate = delegate
@@ -49,7 +50,7 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
             }
         }
         PowerAssertionManager.shared.start(sessionStore: SessionStore.shared)
-        ContinuationStore.shared.start(usageStore: UsageStore.shared)
+        ContinuationStore.shared.start(usageStore: UsageStore.shared, sessionStore: SessionStore.shared)
         ConfigStore.shared.scan()
         AccessAuditStore.shared.scan()
         AccessAuditStore.shared.startWatching {
