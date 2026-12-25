@@ -105,6 +105,34 @@ struct ContinuationTests {
         #expect(reloaded.items.first?.status == .sent)
     }
 
+    @Test("T3 sends a due Gemini prompt through the local CLI without an MCP token")
+    @MainActor
+    func localT3Send() async throws {
+        let url = tempStorageURL()
+        let directory = url.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cli = directory.appendingPathComponent("t3")
+        let script = """
+        #!/bin/sh
+        [ "$#" = 4 ] && [ "$1" = thread ] && [ "$2" = send ] && [ "$3" = t-3 ] && [ "$4" = - ] || exit 1
+        cat > "$0.prompt"
+        """
+        try script.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let runner = DefaultContinuationRunner(t3Executable: { cli.path }, t3Token: { "  " })
+        let store = ContinuationStore(storageURL: url, runner: runner)
+        let reset = Date(timeIntervalSince1970: 1_800_000_000)
+        let prompt = "--continue\nReview 'Gemini' & $PATH"
+        store.schedule(providerID: "antigravity", target: .t3Thread(id: "t-3"),
+                       sessionTitle: "Gemini", prompt: prompt, resetsAt: reset)
+        await store.evaluateDue(now: reset.addingTimeInterval(120)) { _ in
+            ProviderUsage(fiveHour: UsageWindow(usedPercent: 0, resetsAt: reset.addingTimeInterval(18_000)))
+        }
+        #expect(store.items.first?.status == .sent)
+        #expect(try String(contentsOf: cli.appendingPathExtension("prompt"), encoding: .utf8) == prompt)
+    }
+
     @Test("ContinuationStore records failure when runner throws")
     @MainActor
     func runnerFailure() async {
