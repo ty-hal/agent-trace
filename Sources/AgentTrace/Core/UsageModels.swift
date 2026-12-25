@@ -37,6 +37,13 @@ struct ProviderUsage: Equatable, Sendable {
     var monthlyReached: Bool { (monthly?.usedPercent ?? 0) >= 100 }
 
     var isBlocked: Bool { fiveHourReached || weeklyReached || monthlyReached }
+
+    /// True when any primary window is at or above 95% (handles 98-99% UI glitches when effectively exhausted).
+    var isNearlyExhausted: Bool {
+        (fiveHour?.usedPercent ?? 0) >= 95
+            || (weekly?.usedPercent ?? 0) >= 95
+            || (monthly?.usedPercent ?? 0) >= 95
+    }
 }
 
 enum ISO8601Timestamp {

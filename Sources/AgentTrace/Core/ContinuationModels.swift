@@ -240,9 +240,14 @@ enum ContinuationPolicy {
 
         switch item.trigger {
         case let .onQuotaReset(resetsAt, bufferSeconds):
-            guard now >= resetsAt.addingTimeInterval(bufferSeconds) else { return false }
-            guard let usage else { return false }
-            return !usage.isBlocked
+            guard let usage, !usage.isBlocked else { return false }
+            if now >= resetsAt.addingTimeInterval(bufferSeconds) {
+                return true
+            }
+            if item.repeatOnReset, item.sentCount > 0 {
+                return false
+            }
+            return !usage.isNearlyExhausted
 
         case let .atTime(date, waitForQuota):
             guard now >= date else { return false }

@@ -31,7 +31,7 @@ struct ContinuationTests {
             .appendingPathComponent("continuations.json")
     }
 
-    @Test("ContinuationPolicy requires reset+buffer elapsed and unblocked usage")
+    @Test("ContinuationPolicy fires onQuotaReset as soon as usage is unblocked, while repeating waits for next reset+buffer")
     func policyReadiness() {
         let resetAt = Date(timeIntervalSince1970: 1_800_000_000)
         let item = ScheduledContinuation(
@@ -43,13 +43,22 @@ struct ContinuationTests {
         )
 
         let blocked = ProviderUsage(fiveHour: UsageWindow(usedPercent: 100, resetsAt: resetAt))
+        let nearlyExhausted = ProviderUsage(fiveHour: UsageWindow(usedPercent: 99, resetsAt: resetAt))
         let unblocked = ProviderUsage(fiveHour: UsageWindow(usedPercent: 12, resetsAt: resetAt.addingTimeInterval(18_000)))
 
-        #expect(!ContinuationPolicy.isReady(item, now: resetAt, usage: unblocked))
-        #expect(!ContinuationPolicy.isReady(item, now: resetAt.addingTimeInterval(59), usage: unblocked))
+        #expect(ContinuationPolicy.isReady(item, now: resetAt.addingTimeInterval(-600), usage: unblocked))
+        #expect(!ContinuationPolicy.isReady(item, now: resetAt.addingTimeInterval(-600), usage: nearlyExhausted))
+        #expect(ContinuationPolicy.isReady(item, now: resetAt.addingTimeInterval(60), usage: nearlyExhausted))
         #expect(!ContinuationPolicy.isReady(item, now: resetAt.addingTimeInterval(120), usage: blocked))
         #expect(!ContinuationPolicy.isReady(item, now: resetAt.addingTimeInterval(120), usage: nil))
         #expect(ContinuationPolicy.isReady(item, now: resetAt.addingTimeInterval(60), usage: unblocked))
+
+        var repeating = item
+        repeating.repeatOnReset = true
+        repeating.sentCount = 1
+        #expect(!ContinuationPolicy.isReady(repeating, now: resetAt, usage: unblocked))
+        #expect(!ContinuationPolicy.isReady(repeating, now: resetAt.addingTimeInterval(59), usage: unblocked))
+        #expect(ContinuationPolicy.isReady(repeating, now: resetAt.addingTimeInterval(60), usage: unblocked))
 
         var cancelled = item
         cancelled.status = .cancelled
