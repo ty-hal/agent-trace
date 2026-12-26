@@ -4,7 +4,7 @@ final class UsageBarView: NSView {
     private let fraction: CGFloat
     private let tintColor: NSColor
 
-    init(title: String, window: UsageWindow?, showResetCountdown: Bool = true, resetStyle: ResetTimeStyle = .time) {
+    init(compact: Bool = false, title: String, window: UsageWindow?, showResetCountdown: Bool = true, resetStyle: ResetTimeStyle = .time) {
         self.fraction = CGFloat(window?.clampedFraction ?? 0)
         self.tintColor = window.map { Self.tint(forUsedPercent: $0.usedPercent) } ?? .controlAccentColor
         super.init(frame: .zero)
@@ -12,9 +12,18 @@ final class UsageBarView: NSView {
 
         let titleLabel = makeLabel(title, font: .systemFont(ofSize: 12), color: .labelColor)
         let barView = ProgressBarTrackView(fraction: fraction, tintColor: tintColor)
-        let detailLabel = makeDetailLabel(window: window, showResetCountdown: showResetCountdown, resetStyle: resetStyle)
+        let detailLabel = makeDetailLabel(compact: compact, window: window, showResetCountdown: showResetCountdown, resetStyle: resetStyle)
 
-        let stack = NSStackView(views: [titleLabel, barView, detailLabel])
+        let stack: NSStackView
+        if compact {
+            let row = NSStackView(views: [titleLabel, NSView(), detailLabel])
+            row.alignment = .firstBaseline
+            titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            stack = NSStackView(views: [row, barView])
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        } else {
+            stack = NSStackView(views: [titleLabel, barView, detailLabel])
+        }
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 4
@@ -44,7 +53,7 @@ final class UsageBarView: NSView {
         return label
     }
 
-    private func makeDetailLabel(window: UsageWindow?, showResetCountdown: Bool, resetStyle: ResetTimeStyle) -> NSTextField {
+    private func makeDetailLabel(compact: Bool, window: UsageWindow?, showResetCountdown: Bool, resetStyle: ResetTimeStyle) -> NSTextField {
         let label = NSTextField(labelWithString: "")
         label.lineBreakMode = .byTruncatingTail
         label.maximumNumberOfLines = 1
@@ -66,7 +75,12 @@ final class UsageBarView: NSView {
             if showResetCountdown, let reset = resetCountdown(window.resetsAt) {
                 var suffix = " · \(reset)"
                 if let clock = resetClockTime(window.resetsAt, style: resetStyle) {
-                    suffix += " (\(clock))"
+                    if compact {
+                        label.toolTip = "\(reset) (\(clock))"
+                        label.setAccessibilityHelp(label.toolTip)
+                    } else {
+                        suffix += " (\(clock))"
+                    }
                 }
                 attr.append(NSAttributedString(
                     string: suffix,

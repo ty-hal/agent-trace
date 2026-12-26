@@ -90,6 +90,8 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
 
     let id: UUID
     let providerID: String
+    let codexIdentity: String?
+    let t3EnvironmentID: String?
     let target: ContinuationTarget
     let sessionTitle: String
     var prompt: String
@@ -112,6 +114,8 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
     init(
         id: UUID = UUID(),
         providerID: String,
+        codexIdentity: String? = nil,
+        t3EnvironmentID: String? = nil,
         target: ContinuationTarget,
         sessionTitle: String,
         prompt: String = Self.defaultPrompt,
@@ -133,6 +137,8 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
     ) {
         self.id = id
         self.providerID = providerID
+        self.codexIdentity = codexIdentity
+        self.t3EnvironmentID = t3EnvironmentID
         self.target = target
         self.sessionTitle = sessionTitle
         self.prompt = prompt
@@ -154,7 +160,7 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, providerID, target, sessionTitle, prompt, model, thinkingLevel
+        case id, providerID, codexIdentity, t3EnvironmentID, target, sessionTitle, prompt, model, thinkingLevel
         case repeatOnReset, scheduledFor, bufferSeconds, trigger
         case cancelOnParentFailure, isPaused, resolvedThreadID, dispatchedAt
         case status, createdAt, completedAt, lastSentAt, sentCount
@@ -187,6 +193,8 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
         self.init(
             id: id,
             providerID: providerID,
+            codexIdentity: try c.decodeIfPresent(String.self, forKey: .codexIdentity),
+            t3EnvironmentID: try c.decodeIfPresent(String.self, forKey: .t3EnvironmentID),
             target: target,
             sessionTitle: sessionTitle,
             prompt: prompt,
@@ -304,6 +312,7 @@ enum ContinuationRunnerError: LocalizedError {
     case mcpURLUnavailable(String)
     case mcpError(String)
     case unresolvedParentThread(UUID)
+    case codexRouting(String)
 
     var errorDescription: String? {
         switch self {
@@ -316,6 +325,8 @@ enum ContinuationRunnerError: LocalizedError {
             return "T3 Code MCP URL unavailable: \(detail)"
         case let .mcpError(detail):
             return "T3 Code MCP error: \(detail)"
+        case let .codexRouting(message):
+            return message
         case let .unresolvedParentThread(id):
             return "Parent item \(id.uuidString.prefix(8)) has no resolved thread ID."
         }
@@ -341,13 +352,36 @@ struct DefaultContinuationRunner: ContinuationRunner {
         UserDefaults.standard.string(forKey: AppSettings.t3MCPTokenKey)
     }
 
+    var codexT3Instances: @Sendable (String) -> [String] = {
+        CodexAccountSelection.t3Instances(for: $0)
+    }
+
+    var secondaryT3Binding: @Sendable (String, ContinuationTarget) throws -> (id: String, identity: String)? = {
+        try CodexAccountSelection.secondaryT3Binding(for: $0, target: $1)
+    }
+
     func send(_ continuation: ScheduledContinuation) async throws -> ContinuationDispatchResult {
+        let binding = try secondaryT3Binding(continuation.providerID, continuation.target)
+        if let binding {
+            guard binding.id == continuation.t3EnvironmentID, binding.identity == continuation.codexIdentity else {
+                throw ContinuationRunnerError.codexRouting("The secondary T3 environment or login changed. Edit the schedule and choose the account and target again.")
+            }
+        } else if let expected = continuation.codexIdentity,
+           expected != CodexAccountSelection.identityKey(for: continuation.providerID) {
+            throw ContinuationRunnerError.codexRouting("The selected Codex login changed. Reopen the schedule and choose the account again.")
+        }
         switch continuation.target {
         case let .codexSession(id):
-            try await sendCodexQueue(threadID: id, message: continuation.prompt, model: continuation.model)
+            guard let home = CodexAccountSelection.home(for: continuation.providerID) else {
+                throw ContinuationRunnerError.codexRouting("Select a Codex account for this Codex CLI session.")
+            }
+            _ = try CodexAuth.load(from: home)
+            try await sendCodexQueue(threadID: id, message: continuation.prompt, model: continuation.model,
+                                     thinkingLevel: continuation.thinkingLevel, home: home)
             return ContinuationDispatchResult(threadID: id)
         case let .t3Thread(id):
-            try await sendT3ThreadMessage(threadID: id, message: continuation.prompt)
+            try await sendT3ThreadMessage(threadID: id, continuation: continuation,
+                                          route: binding == nil ? [] : ["--base-dir", CodexAccountSelection.secondaryT3Home.path])
             return ContinuationDispatchResult(threadID: id)
         case let .t3NewThread(projectID, _, title, worktreeBase, branch):
             let threadID = try await startT3Thread(
@@ -358,7 +392,8 @@ struct DefaultContinuationRunner: ContinuationRunner {
                 model: continuation.model,
                 thinkingLevel: continuation.thinkingLevel,
                 worktreeBase: worktreeBase,
-                branch: branch
+                branch: branch,
+                route: binding == nil ? [] : ["--base-dir", CodexAccountSelection.secondaryT3Home.path]
             )
             return ContinuationDispatchResult(threadID: threadID)
         case let .sameThreadAs(parentItemID):
@@ -377,17 +412,30 @@ struct DefaultContinuationRunner: ContinuationRunner {
         model: String?,
         thinkingLevel: String?,
         worktreeBase: String?,
-        branch: String?
+        branch: String?,
+        route: [String]
     ) async throws -> String? {
         guard let executable = t3Executable() else {
             throw ContinuationRunnerError.executableNotFound("t3")
         }
         var args = ["thread", "start", projectID, "-", "--json"]
+        let isCodex = CodexAccountSelection.home(for: providerID) != nil
+        let instance: String
+        if isCodex {
+            guard let route = codexT3Instances(providerID).first else {
+                throw ContinuationRunnerError.codexRouting("Set up an enabled T3 Code provider for the selected Codex home.")
+            }
+            instance = route
+        } else {
+            instance = providerID
+        }
         if let title = title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
             args.append(contentsOf: ["--title", title])
         }
-        if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
-            args.append(contentsOf: ["--provider", providerID, "--model", model])
+        let selectedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let model = selectedModel.flatMap({ $0.isEmpty ? nil : $0 })
+            ?? (isCodex ? CodexAccountSelection.defaultT3Model(for: providerID) : nil) {
+            args.append(contentsOf: ["--provider", instance, "--model", model])
             if let thinking = thinkingLevel?.trimmingCharacters(in: .whitespacesAndNewlines), !thinking.isEmpty {
                 let optionKey = providerID == "claude" ? "effort" : "reasoningEffort"
                 args.append(contentsOf: ["--option", "\(optionKey)=\(thinking)"])
@@ -401,7 +449,7 @@ struct DefaultContinuationRunner: ContinuationRunner {
         }
         let stdout = try await Self.runProcess(
             executablePath: executable,
-            arguments: args,
+            arguments: args + route,
             name: "t3",
             input: message
         ).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -413,7 +461,9 @@ struct DefaultContinuationRunner: ContinuationRunner {
         return stdout.isEmpty ? nil : stdout
     }
 
-    private func sendCodexQueue(threadID: String, message: String, model: String?) async throws {
+    private func sendCodexQueue(
+        threadID: String, message: String, model: String?, thinkingLevel: String?, home: URL
+    ) async throws {
         let executable = Self.resolveExecutable(name: "codex", candidates: Self.codexCandidates)
         guard let executable else {
             throw ContinuationRunnerError.executableNotFound("codex")
@@ -422,10 +472,14 @@ struct DefaultContinuationRunner: ContinuationRunner {
         if let model = model?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
             args.append(contentsOf: ["-c", "model=\(model)"])
         }
+        if let thinkingLevel, !thinkingLevel.isEmpty {
+            args.append(contentsOf: ["-c", "model_reasoning_effort=\(thinkingLevel)"])
+        }
         _ = try await Self.runProcess(
             executablePath: executable,
             arguments: args,
-            name: "codex"
+            name: "codex",
+            environment: ["CODEX_HOME": home.path]
         )
     }
 
@@ -449,16 +503,35 @@ struct DefaultContinuationRunner: ContinuationRunner {
         }
     }
 
-    private func sendT3ThreadMessage(threadID: String, message: String) async throws {
+    private func sendT3ThreadMessage(threadID: String, continuation: ScheduledContinuation, route: [String]) async throws {
         guard let executable = t3Executable() else {
             throw ContinuationRunnerError.executableNotFound("t3")
         }
+        if CodexAccountSelection.home(for: continuation.providerID) != nil {
+            let allowedInstances = codexT3Instances(continuation.providerID)
+            let configuration = try await Self.runProcess(
+                executablePath: executable, arguments: ["thread", "configure", threadID, "--json"] + route, name: "t3")
+            guard let data = configuration.data(using: .utf8),
+                  let selection = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let id = selection["instanceId"] as? String, allowedInstances.contains(id) else {
+                throw ContinuationRunnerError.codexRouting("The T3 thread is not configured for the selected Codex account.")
+            }
+            if continuation.model != nil || continuation.thinkingLevel != nil {
+                let model = continuation.model ?? (selection["model"] as? String) ?? CodexAccountSelection.defaultT3Model(for: continuation.providerID)
+                var args = ["thread", "configure", threadID, "--provider", id, "--model", model]
+                if let thinkingLevel = continuation.thinkingLevel {
+                    args += ["--option", "reasoningEffort=\(thinkingLevel)"]
+                }
+                _ = try await Self.runProcess(executablePath: executable, arguments: args + route, name: "t3")
+            }
+        }
+        let message = continuation.prompt
         // Pick one transport before sending to avoid duplicating a turn on ambiguous failures.
         let token = t3Token()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if token.isEmpty {
+        if !route.isEmpty || token.isEmpty {
             _ = try await Self.runProcess(
                 executablePath: executable,
-                arguments: ["thread", "send", threadID, "-"],
+                arguments: ["thread", "send", threadID, "-"] + route,
                 name: "t3",
                 input: message
             )
@@ -527,12 +600,16 @@ struct DefaultContinuationRunner: ContinuationRunner {
         executablePath: String,
         arguments: [String],
         name: String,
-        input: String? = nil
+        input: String? = nil,
+        environment: [String: String] = [:]
     ) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: executablePath)
             process.arguments = arguments
+            if !environment.isEmpty {
+                process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+            }
 
             let stdinPipe = input.map { _ in Pipe() }
             process.standardInput = stdinPipe

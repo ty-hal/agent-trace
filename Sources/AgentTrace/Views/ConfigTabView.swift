@@ -121,12 +121,13 @@ final class ConfigTabView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         emptyLabel.translatesAutoresizingMaskIntoConstraints = false
 
         let heightConstraint = scrollView.heightAnchor.constraint(equalToConstant: 120)
-        heightConstraint.priority = .defaultHigh
+        heightConstraint.priority = .defaultLow
         self.scrollHeightConstraint = heightConstraint
 
         let rootStack = NSStackView(views: [searchField, pillStack, filterRow, scrollView])
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
+        rootStack.distribution = .fill
         rootStack.spacing = 6
         rootStack.translatesAutoresizingMaskIntoConstraints = false
 
@@ -144,6 +145,7 @@ final class ConfigTabView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             filterRow.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             scrollView.widthAnchor.constraint(equalTo: rootStack.widthAnchor),
             heightConstraint,
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             emptyLabel.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),

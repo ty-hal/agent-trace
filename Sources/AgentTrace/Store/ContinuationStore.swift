@@ -144,8 +144,11 @@ final class ContinuationStore {
             items.removeAll { $0.status == .pending && $0.target.sessionID == target.sessionID }
         }
         let resolvedTrigger = trigger ?? .onQuotaReset(resetsAt: resetsAt, bufferSeconds: ScheduledContinuation.defaultBufferSeconds)
+        let binding = try? CodexAccountSelection.secondaryT3Binding(for: providerID, target: target)
         let entry = ScheduledContinuation(
             providerID: providerID,
+            codexIdentity: binding?.identity ?? CodexAccountSelection.identityKey(for: providerID),
+            t3EnvironmentID: binding?.id,
             target: target,
             sessionTitle: sessionTitle,
             prompt: prompt,
@@ -161,6 +164,40 @@ final class ContinuationStore {
         persistAndNotify()
         rescheduleTimer()
         return entry
+    }
+
+    func saveScheduledMessages(_ entries: [ScheduledContinuation], editing id: UUID?) throws {
+        var updated = items
+        if let id {
+            guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }),
+                  var edited = entries.first, edited.id == id else {
+                throw ScheduleEditError.noLongerPending
+            }
+            var visited = Set<UUID>()
+            func reachesEditedItem(_ candidate: UUID) -> Bool {
+                if candidate == id { return true }
+                guard visited.insert(candidate).inserted,
+                      let item = items.first(where: { $0.id == candidate }) else { return false }
+                return item.scheduleDependencies.contains(where: reachesEditedItem)
+            }
+            guard !edited.scheduleDependencies.contains(where: reachesEditedItem) else {
+                throw ScheduleEditError.dependencyCycle
+            }
+            let current = items[index]
+            edited.lastSentAt = current.lastSentAt
+            edited.sentCount = current.sentCount
+            edited.dispatchedAt = current.dispatchedAt
+            edited.resolvedThreadID = edited.target == current.target && edited.providerID == current.providerID
+                && edited.t3EnvironmentID == current.t3EnvironmentID && edited.codexIdentity == current.codexIdentity
+                ? current.resolvedThreadID : nil
+            updated[index] = edited
+        } else {
+            updated.append(contentsOf: entries)
+        }
+        try Self.write(updated, to: storageURL)
+        items = updated
+        notifyChange()
+        rescheduleTimer()
     }
 
     func hasCycle(adding parentID: UUID, for childID: UUID) -> Bool {
@@ -265,6 +302,9 @@ final class ContinuationStore {
 
         for id in dueIDs {
             guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { continue }
+            let item = items[index]
+            guard ContinuationPolicy.isReady(item, now: now, usage: resolveUsage(item.providerID),
+                                             allItems: items, sessions: sessions) else { continue }
             await dispatchItem(at: index, now: now, usageProvider: resolveUsage)
         }
         rescheduleTimer()
@@ -305,6 +345,15 @@ final class ContinuationStore {
         persistAndNotify()
 
         if case let .sameThreadAs(parentID) = itemToSend.target {
+            if let parent = items.first(where: { $0.id == parentID }),
+               parent.providerID == CodexAccountSelection.secondaryID || itemToSend.providerID == CodexAccountSelection.secondaryID,
+               parent.providerID != itemToSend.providerID || parent.t3EnvironmentID != itemToSend.t3EnvironmentID
+                   || parent.codexIdentity != itemToSend.codexIdentity {
+                items[index].status = .failed("The parent and follow-up must use the same Codex account and T3 environment.")
+                items[index].completedAt = now
+                persistAndNotify()
+                return
+            }
             guard let parent = items.first(where: { $0.id == parentID }),
                   let threadID = parent.resolvedThreadID ?? ContinuationPolicy.threadIDFromTarget(parent.target)
             else {
@@ -318,6 +367,8 @@ final class ContinuationStore {
             itemToSend = ScheduledContinuation(
                 id: itemToSend.id,
                 providerID: itemToSend.providerID,
+                codexIdentity: itemToSend.codexIdentity,
+                t3EnvironmentID: itemToSend.t3EnvironmentID,
                 target: .t3Thread(id: threadID),
                 sessionTitle: itemToSend.sessionTitle,
                 prompt: itemToSend.prompt,
@@ -403,6 +454,10 @@ final class ContinuationStore {
 
     private func persistAndNotify() {
         Self.save(items, to: storageURL)
+        notifyChange()
+    }
+
+    private func notifyChange() {
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         DistributedNotificationCenter.default().postNotificationName(
             Self.distributedDidChangeNotification,
@@ -420,12 +475,35 @@ final class ContinuationStore {
     }
 
     nonisolated static func save(_ items: [ScheduledContinuation], to url: URL) {
+        try? write(items, to: url)
+    }
+
+    private nonisolated static func write(_ items: [ScheduledContinuation], to url: URL) throws {
         let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(items) else { return }
-        try? data.write(to: url, options: .atomic)
+        try encoder.encode(items).write(to: url, options: .atomic)
+    }
+}
+
+private enum ScheduleEditError: LocalizedError {
+    case noLongerPending
+    case dependencyCycle
+
+    var errorDescription: String? {
+        switch self {
+        case .noLongerPending: "This message is no longer pending."
+        case .dependencyCycle: "Choose a dependency that does not depend on this message."
+        }
+    }
+}
+
+private extension ScheduledContinuation {
+    var scheduleDependencies: [UUID] {
+        var dependencies = [parentID].compactMap { $0 }
+        if case let .sameThreadAs(id) = target { dependencies.append(id) }
+        return dependencies
     }
 }

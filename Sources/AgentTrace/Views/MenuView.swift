@@ -13,15 +13,30 @@ final class MenuViewController: NSViewController {
     private let configStore: ConfigStore
     private let accessStore: AccessAuditStore
     private let settings: AppSettings
+    private let onCloseMenu: () -> Void
     private let onOpenSettings: () -> Void
     private let onSelectSession: ((AgentSession) -> Void)?
     private var observers: [NSObjectProtocol] = []
     private var activeTab: MenuTab
     private var lastLaidOutTab: MenuTab?
 
-    private let contentStack = NSStackView()
+    private final class MenuRoot: NSView {
+        let stack = NSStackView()
+        // The controller's root can retain the previous popover height after a tab change.
+        override var fittingSize: NSSize {
+            NSSize(width: 320, height: stack.fittingSize.height + 32)
+        }
+    }
+    private let root = MenuRoot()
+    private var contentStack: NSStackView { root.stack }
     private let tabControl = NSSegmentedControl(labels: ["Usage", "Config", "Access"], trackingMode: .selectOne, target: nil, action: nil)
     private let sessionsContainer = NSStackView()
+    private final class UsageStack: NSStackView {
+        override var isFlipped: Bool { true }
+    }
+    var maximumUsageHeight = max(300, (NSScreen.main?.visibleFrame.height ?? 800) - 180)
+    let usageScroll = NSScrollView()
+    private let divider = NSBox()
     private let cardsContainer = NSStackView()
     private var configTabView: ConfigTabView?
     private var accessTabView: AccessTabView?
@@ -35,6 +50,7 @@ final class MenuViewController: NSViewController {
         accessStore: AccessAuditStore? = nil,
         settings: AppSettings? = nil,
         initialTab: MenuTab = .usage,
+        onCloseMenu: @escaping () -> Void = {},
         onOpenSettings: @escaping () -> Void = {},
         onSelectSession: ((AgentSession) -> Void)? = nil
     ) {
@@ -44,6 +60,7 @@ final class MenuViewController: NSViewController {
         self.accessStore = accessStore ?? .shared
         self.settings = settings ?? .shared
         self.activeTab = initialTab
+        self.onCloseMenu = onCloseMenu
         self.onOpenSettings = onOpenSettings
         self.onSelectSession = onSelectSession
         super.init(nibName: nil, bundle: nil)
@@ -59,7 +76,6 @@ final class MenuViewController: NSViewController {
     }
 
     override func loadView() {
-        let root = NSView()
         root.translatesAutoresizingMaskIntoConstraints = false
 
         // Header
@@ -91,7 +107,6 @@ final class MenuViewController: NSViewController {
         cardsContainer.translatesAutoresizingMaskIntoConstraints = false
 
         // Divider
-        let divider = NSBox()
         divider.boxType = .separator
         divider.translatesAutoresizingMaskIntoConstraints = false
 
@@ -131,8 +146,19 @@ final class MenuViewController: NSViewController {
         contentStack.translatesAutoresizingMaskIntoConstraints = false
         contentStack.addArrangedSubview(header)
         contentStack.addArrangedSubview(tabControl)
-        contentStack.addArrangedSubview(sessionsContainer)
-        contentStack.addArrangedSubview(cardsContainer)
+        let usage = UsageStack(views: [sessionsContainer, cardsContainer])
+        usage.orientation = .vertical
+        usage.alignment = .leading
+        usage.spacing = 12
+        usage.translatesAutoresizingMaskIntoConstraints = false
+        usageScroll.drawsBackground = false
+        usageScroll.hasVerticalScroller = true
+        usageScroll.autohidesScrollers = true
+        usageScroll.documentView = usage
+        contentStack.addArrangedSubview(usageScroll)
+        let fitUsage = usageScroll.heightAnchor.constraint(equalTo: usage.heightAnchor)
+        fitUsage.priority = .defaultLow
+        fitUsage.isActive = true
         contentStack.addArrangedSubview(divider)
         contentStack.addArrangedSubview(footer)
 
@@ -146,8 +172,13 @@ final class MenuViewController: NSViewController {
             contentStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
             header.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             tabControl.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            sessionsContainer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            cardsContainer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            usageScroll.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
+            usageScroll.heightAnchor.constraint(lessThanOrEqualToConstant: maximumUsageHeight),
+            usage.leadingAnchor.constraint(equalTo: usageScroll.contentView.leadingAnchor),
+            usage.topAnchor.constraint(equalTo: usageScroll.contentView.topAnchor),
+            usage.widthAnchor.constraint(equalTo: usageScroll.contentView.widthAnchor),
+            sessionsContainer.widthAnchor.constraint(equalTo: usage.widthAnchor),
+            cardsContainer.widthAnchor.constraint(equalTo: usage.widthAnchor),
             divider.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             footer.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
             settingsButton.centerYAnchor.constraint(equalTo: refreshButton.centerYAnchor),
@@ -288,7 +319,7 @@ final class MenuViewController: NSViewController {
             sessionsContainer.isHidden = true
         }
 
-        cardsContainer.isHidden = !isUsage
+        usageScroll.isHidden = !isUsage
         if isUsage {
             let visibleProviders = store.providers.filter { settings.isVisible($0) }
             if visibleProviders.isEmpty {
@@ -299,47 +330,43 @@ final class MenuViewController: NSViewController {
                 cardsContainer.addArrangedSubview(emptyLabel)
                 emptyLabel.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
             } else {
-                let allCodexIDs = visibleProviders.map(\.id).filter {
-                    $0 == CodexAccountSelection.primaryID || $0 == CodexAccountSelection.secondaryID
-                }
-                // The same login in two homes is one account: keep the first (the live ~/.codex).
-                var seenAccounts = Set<String>()
-                let codexAccounts = visibleProviders.filter { provider in
-                    guard allCodexIDs.contains(provider.id) else { return false }
-                    guard let accountID = (provider as? CodexProvider)?.identity?.accountID else { return true }
-                    return seenAccounts.insert(accountID).inserted
-                }
-                let codexIDs = codexAccounts.map(\.id)
-                let selectedCodexID = allCodexIDs.count > 1
-                    ? CodexAccountSelection.resolve(
-                        available: codexIDs, override: settings.selectedCodexAccountID, sessions: sessionStore.sessions)
-                    : nil
+                let codex = CodexAccountSelection.Display(
+                    visible: visibleProviders, showAll: settings.showAllCodexAccounts,
+                    override: settings.selectedCodexAccountID, sessions: sessionStore.sessions)
                 for provider in visibleProviders {
-                    if let selectedCodexID, allCodexIDs.contains(provider.id), provider.id != selectedCodexID {
-                        continue
-                    }
-                    let isCodexGroup = selectedCodexID != nil && provider.id == selectedCodexID
-                    let resetAt = self.blockedResetDate(for: provider.id)
-                    let pendingResumes = ContinuationStore.shared.pendingItems.filter {
-                        $0.providerID == provider.id
-                    }
+                    let isCodex = provider is CodexProvider
+                    if isCodex && provider.id != codex.shown.first?.id { continue }
+                    let displayed: [any UsageProvider] = isCodex ? codex.shown : [provider]
                     let card = ProviderCardView(
-                        provider: provider,
-                        state: store.state(for: provider),
+                        sections: displayed.map { account in
+                            .init(provider: account, state: store.state(for: account),
+                                  email: displayed.count > 1 ? (account as? CodexProvider)?.identity?.email : nil,
+                                  pending: ContinuationStore.shared.pendingItems.filter { $0.providerID == account.id })
+                        },
                         showResetCountdown: settings.showResetCountdown,
-                        accounts: isCodexGroup ? codexAccounts : [],
+                        accounts: isCodex ? codex.choices : [],
                         onSelectAccount: { [weak self] id in
-                            self?.settings.selectedCodexAccountID = id
+                            if let id { self?.settings.selectedCodexAccountID = id }
+                            self?.settings.showAllCodexAccounts = id == nil
                         },
-                        pendingResumes: pendingResumes,
-                        onScheduleResume: { [weak self] in
+                        onScheduleResume: { [weak self] account in
                             guard let self else { return }
-                            let targetReset = resetAt ?? self.upcomingResetDate(for: provider.id) ?? Date().addingTimeInterval(3600)
-                            self.presentScheduleResumeDialog(for: provider, resetAt: targetReset)
+                            let reset = self.blockedResetDate(for: account.id) ?? self.upcomingResetDate(for: account.id)
+                            self.onCloseMenu()
+                            Task {
+                                try? await self.presentScheduleResumeDialog(
+                                    for: account, resetAt: reset ?? Date().addingTimeInterval(3600)
+                                )
+                            }
                         },
-                        onCancelResume: { id in
-                            ContinuationStore.shared.cancel(id: id)
-                        }
+                        onEditResume: { [weak self] item in
+                            guard let self, let account = displayed.first(where: { $0.id == item.providerID }) else { return }
+                            self.onCloseMenu()
+                            Task {
+                                try? await self.presentScheduleResumeDialog(for: account, resetAt: item.scheduledFor, editing: item)
+                            }
+                        },
+                        onCancelResume: { ContinuationStore.shared.cancel(id: $0) }
                     )
                     cardsContainer.addArrangedSubview(card)
                     card.widthAnchor.constraint(equalTo: cardsContainer.widthAnchor).isActive = true
@@ -349,6 +376,7 @@ final class MenuViewController: NSViewController {
 
         updateFooter()
 
+        contentStack.setCustomSpacing(activeTab == .config ? 6 : 12, after: divider)
         if tabContentChanged {
             view.layoutSubtreeIfNeeded()
             preferredContentSize = view.fittingSize
@@ -367,6 +395,7 @@ final class MenuViewController: NSViewController {
         let insertIndex = max(0, contentStack.arrangedSubviews.count - 2)
         contentStack.insertArrangedSubview(tabView, at: insertIndex)
         tabView.widthAnchor.constraint(equalTo: contentStack.widthAnchor).isActive = true
+        contentStack.setCustomSpacing(4, after: tabView)
         configTabView = tabView
         return tabView
     }
@@ -447,7 +476,7 @@ final class MenuViewController: NSViewController {
         return allWindows.compactMap { $0 }.filter { $0 > now }.min()
     }
 
-    private final class ResumeTargetChoice: NSObject {
+    final class ResumeTargetChoice: NSObject {
         enum Kind {
             case t3Thread(AgentSession)
             case t3NewThread(T3ProjectRecord)
@@ -455,13 +484,41 @@ final class MenuViewController: NSViewController {
             case t3Webhook
             case codexSession(id: String, title: String)
             case customCodex
+            case saved(ContinuationTarget, String)
         }
         let kind: Kind
         init(_ kind: Kind) { self.kind = kind }
+
+        var searchKey: String? {
+            switch kind {
+            case let .t3Thread(session): "t3:\(session.id)"
+            case let .codexSession(id, _): "codex:\(id)"
+            case .customCodex: "custom"
+            default: nil
+            }
+        }
+
+        @MainActor
+        @discardableResult
+        func add(to popup: NSPopUpButton, title: String, at index: Int) -> NSMenuItem? {
+            var label = title
+            var suffix = 1
+            while let existing = popup.item(withTitle: label) {
+                if let searchKey, (existing.representedObject as? ResumeTargetChoice)?.searchKey == searchKey {
+                    return existing
+                }
+                suffix += 1
+                label = "\(title) [\(suffix)]"
+            }
+            popup.insertItem(withTitle: label, at: index)
+            let item = popup.item(at: index)
+            item?.representedObject = self
+            return item
+        }
     }
 
     @MainActor
-    private final class PopupVisibilityHandler: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    final class PopupVisibilityHandler: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
         let popup: NSPopUpButton
         let tableView: NSTableView
         let resultsScroll: NSScrollView
@@ -474,10 +531,6 @@ final class MenuViewController: NSViewController {
         let allCodex: [(id: String, title: String, updatedRaw: String)]
 
         private(set) var rows: [(key: String, label: String, choice: ResumeTargetChoice)] = []
-
-        var isSearching: Bool {
-            searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2
-        }
 
         var selectedChoice: ResumeTargetChoice? {
             return popup.selectedItem?.representedObject as? ResumeTargetChoice
@@ -524,16 +577,16 @@ final class MenuViewController: NSViewController {
 
             var newRows: [(key: String, label: String, choice: ResumeTargetChoice)] = []
             let filteredT3 = allT3.filter { matches([$0.title, $0.projectName, $0.id]) }
-            for session in filteredT3.prefix(30) {
+            for session in filteredT3.prefix(100) {
                 newRows.append((
                     key: "t3:\(session.id)",
-                    label: "T3: \(session.title) (\(session.projectName))",
+                    label: "\(session.providerID == CodexAccountSelection.secondaryID ? "Secondary T3" : "T3"): \(session.title) (\(session.projectName))",
                     choice: ResumeTargetChoice(.t3Thread(session))
                 ))
             }
 
             let filteredCodex = allCodex.filter { matches([$0.title, $0.id]) }
-            for session in filteredCodex.prefix(30) {
+            for session in filteredCodex.prefix(100) {
                 newRows.append((
                     key: "codex:\(session.id)",
                     label: "Codex: \(session.title)",
@@ -547,7 +600,14 @@ final class MenuViewController: NSViewController {
                 choice: ResumeTargetChoice(.customCodex)
             ))
 
-            rows = newRows
+            var seen = Set<String>()
+            tableView.deselectAll(nil)
+            rows = newRows.filter { seen.insert($0.key).inserted }
+            let counts = Dictionary(grouping: rows, by: \.label).mapValues(\.count)
+            for index in rows.indices where counts[rows[index].label, default: 0] > 1 {
+                let id = rows[index].key.split(separator: ":", maxSplits: 1).last ?? ""
+                rows[index].label += " · " + id.prefix(8)
+            }
             tableView.reloadData()
             resultsScroll.isHidden = rows.isEmpty
         }
@@ -573,14 +633,10 @@ final class MenuViewController: NSViewController {
             let idx = tableView.selectedRow
             guard idx >= 0, idx < rows.count else { return }
             let picked = rows[idx]
-            // Select or insert the picked item into the dropdown and dismiss the overlay.
-            if let existing = popup.itemArray.first(where: { $0.title == picked.label }) {
-                popup.select(existing)
-            } else {
-                popup.insertItem(withTitle: picked.label, at: 0)
-                popup.item(at: 0)?.representedObject = picked.choice
-                popup.selectItem(at: 0)
+            let existing = popup.itemArray.first { item in
+                (item.representedObject as? ResumeTargetChoice)?.searchKey == picked.key
             }
+            popup.select(existing ?? picked.choice.add(to: popup, title: picked.label, at: 0))
             searchField.stringValue = ""
             resultsScroll.isHidden = true
             selectionChanged()
@@ -589,6 +645,8 @@ final class MenuViewController: NSViewController {
         func controlTextDidChange(_ obj: Notification) {
             rebuildResults()
         }
+
+        var updateExtraFields: (() -> Void)?
 
         @objc func selectionChanged() {
             let isCustom: Bool
@@ -600,13 +658,14 @@ final class MenuViewController: NSViewController {
                 case .t3Webhook:
                     isCustom = true
                     customIDField.placeholderString = "https://... (T3 Code webhook URL)"
-                case .t3Thread, .t3NewThread, .sameThreadAs, .codexSession:
+                case .t3Thread, .t3NewThread, .sameThreadAs, .codexSession, .saved:
                     isCustom = false
                 }
             } else {
                 isCustom = false
             }
             customIDField.isHidden = !isCustom
+            updateExtraFields?()
             container.layoutSubtreeIfNeeded()
             container.frame = NSRect(x: 0, y: 0, width: 320, height: stack.fittingSize.height)
             alert.layout()
@@ -668,13 +727,103 @@ final class MenuViewController: NSViewController {
         return sorted
     }
 
-    private func presentScheduleResumeDialog(for provider: any UsageProvider, resetAt: Date) {
+    @MainActor
+    private final class BatchMessageEditor: NSObject {
+        let picker = NSPopUpButton()
+        let add = PointerButton(title: "Add Message", target: nil, action: nil)
+        let remove = PointerButton(title: "Remove", target: nil, action: nil)
+        let textView: NSTextView
+        private var messages = ["", ""]
+        private var index = 0
+        private var isActive = false
+
+        init(textView: NSTextView) {
+            self.textView = textView
+            super.init()
+            picker.target = self
+            picker.action = #selector(selectMessage)
+            add.target = self
+            add.action = #selector(addMessage)
+            remove.target = self
+            remove.action = #selector(removeMessage)
+            refreshPicker()
+        }
+
+        func setActive(_ active: Bool) {
+            guard active != isActive else { return }
+            isActive = active
+            if active {
+                messages[0] = textView.string == ScheduledContinuation.defaultPrompt ? "" : textView.string
+                index = 0
+                showMessage()
+            } else {
+                messages[index] = textView.string
+                textView.string = messages[0]
+            }
+        }
+
+        func prompts() -> [String] {
+            guard isActive else { return [textView.string] }
+            messages[index] = textView.string
+            return messages
+        }
+
+        @objc private func selectMessage() {
+            messages[index] = textView.string
+            index = picker.indexOfSelectedItem
+            showMessage()
+        }
+
+        @objc private func addMessage() {
+            messages[index] = textView.string
+            messages.append("")
+            index = messages.count - 1
+            refreshPicker()
+            showMessage()
+            textView.window?.makeFirstResponder(textView)
+        }
+
+        @objc private func removeMessage() {
+            guard messages.count > 2 else { return }
+            messages.remove(at: index)
+            index = min(index, messages.count - 1)
+            refreshPicker()
+            showMessage()
+        }
+
+        private func refreshPicker() {
+            picker.removeAllItems()
+            picker.addItems(withTitles: messages.indices.map { "Message \($0 + 1)" })
+            remove.isEnabled = messages.count > 2
+        }
+
+        private func showMessage() {
+            picker.selectItem(at: index)
+            textView.string = messages[index]
+            textView.undoManager?.removeAllActions(withTarget: textView)
+        }
+    }
+
+    func presentScheduleResumeDialog(
+        for provider: any UsageProvider, resetAt: Date, editing item: ScheduledContinuation? = nil,
+        preview: (project: T3ProjectRecord, render: (NSView) throws -> Void)? = nil
+    ) async throws {
         let alert = NSAlert()
-        alert.messageText = "Schedule Resume for \(provider.displayName)"
-        let formatted = resetAt.formatted(date: .abbreviated, time: .shortened)
-        alert.informativeText = "Sends after \(formatted) once usage resets."
-        alert.addButton(withTitle: "Schedule")
+        alert.messageText = item == nil ? "Schedule Message" : "Edit Scheduled Message"
+        alert.addButton(withTitle: item == nil ? "Schedule" : "Save")
         alert.addButton(withTitle: "Cancel")
+
+        let accountPopup = NSPopUpButton()
+        let hasCodexOptions = provider is CodexProvider
+        let accounts = hasCodexOptions && preview == nil
+            ? store.providers.compactMap { $0 as? CodexProvider }.map { $0 as any UsageProvider }
+            : [provider]
+        for account in accounts {
+            let email = preview == nil ? (account as? CodexProvider)?.identity?.email : nil
+            accountPopup.addItem(withTitle: email.map { "\(account.displayName) · \($0)" } ?? account.displayName)
+            accountPopup.lastItem?.representedObject = account.id
+        }
+        accountPopup.selectItem(at: accounts.firstIndex(where: { $0.id == provider.id }) ?? 0)
 
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 120))
         let stack = NSStackView()
@@ -683,11 +832,29 @@ final class MenuViewController: NSViewController {
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        let recentT3 = sessionStore.sessions
-            .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-        let recentCodex = Self.loadRecentCodexSessions(limit: nil)
-        let projects = T3CodeSessionSource.fetchProjects()
-        let existingPending = ContinuationStore.shared.pendingItems
+        let historySource = T3CodeSessionSource(recentWindow: 90 * 24 * 60 * 60)
+        let secondaryHistory = T3CodeSessionSource(stateDatabasePath: CodexAccountSelection.secondaryT3Database,
+                                                   recentWindow: historySource.recentWindow, isSecondary: true)
+        let primaryThreads = preview == nil ? (try? await historySource.fetchSessions()) ?? [] : []
+        let secondaryThreads = preview == nil && hasCodexOptions ? (try? await secondaryHistory.fetchSessions()) ?? [] : []
+        let recentT3 = (primaryThreads + secondaryThreads).sorted {
+            ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast)
+        }
+        let recentCodex = preview == nil ? accounts.compactMap { $0 as? CodexProvider }.flatMap {
+            Self.loadRecentCodexSessions(from: ($0.homeDirectory ?? CodexAuth.homeURL())
+                .appendingPathComponent("session_index.jsonl").path)
+        } : []
+        let projects = preview.map { [$0.project] } ?? (T3CodeSessionSource.fetchProjects()
+            + (hasCodexOptions ? T3CodeSessionSource.fetchSecondaryProjects() : []))
+        let existingPending = preview == nil ? ContinuationStore.shared.pendingItems.filter { $0.id != item?.id } : []
+        let parents = preview == nil ? ContinuationStore.shared.items.filter { candidate in
+            candidate.id != item?.id && (candidate.status == .pending || candidate.id == item?.parentID)
+        } : []
+
+        func queuedTitle(_ entry: ScheduledContinuation) -> String {
+            let firstLine = entry.prompt.split(whereSeparator: \.isNewline).first ?? ""
+            return "\(firstLine.prefix(45)) · \(entry.sessionTitle) [\(entry.id.uuidString.prefix(8))]"
+        }
 
         let searchField = NSSearchField()
         searchField.placeholderString = "Search T3 or Codex chats…"
@@ -697,26 +864,42 @@ final class MenuViewController: NSViewController {
         let targetPopup = NSPopUpButton()
         targetPopup.translatesAutoresizingMaskIntoConstraints = false
         for project in projects {
-            targetPopup.addItem(withTitle: "New thread: \(project.title)")
+            let label = project.isSecondary ? "New secondary T3 thread" : "New thread"
+            targetPopup.addItem(withTitle: "\(label): \(project.title)")
             targetPopup.lastItem?.representedObject = ResumeTargetChoice(.t3NewThread(project))
         }
         for pending in existingPending {
-            targetPopup.addItem(withTitle: "Same thread as: \(pending.sessionTitle)")
+            targetPopup.addItem(withTitle: "Same thread as: \(queuedTitle(pending))")
             targetPopup.lastItem?.representedObject = ResumeTargetChoice(.sameThreadAs(pending.id, pending.sessionTitle))
         }
-        for session in recentT3.prefix(15) {
-            targetPopup.addItem(withTitle: "T3: \(session.title) (\(session.projectName))")
-            targetPopup.lastItem?.representedObject = ResumeTargetChoice(.t3Thread(session))
+        for session in recentT3.prefix(50) {
+            let label = secondaryThreads.contains(where: { $0.id == session.id }) ? "Secondary T3" : "T3"
+            ResumeTargetChoice(.t3Thread(session)).add(to: targetPopup,
+                title: "\(label): \(session.title) (\(session.projectName))", at: targetPopup.numberOfItems)
         }
-        for session in recentCodex.prefix(10) {
-            targetPopup.addItem(withTitle: "Codex: \(session.title)")
-            targetPopup.lastItem?.representedObject = ResumeTargetChoice(.codexSession(id: session.id, title: session.title))
+        for session in recentCodex.prefix(50) {
+            ResumeTargetChoice(.codexSession(id: session.id, title: session.title)).add(to: targetPopup,
+                title: "Codex: \(session.title)", at: targetPopup.numberOfItems)
         }
         targetPopup.addItem(withTitle: "T3 Code Webhook URL…")
         targetPopup.lastItem?.representedObject = ResumeTargetChoice(.t3Webhook)
         targetPopup.addItem(withTitle: "Custom Codex CLI session ID…")
         targetPopup.lastItem?.representedObject = ResumeTargetChoice(.customCodex)
 
+        if let item {
+            switch item.target {
+            case .t3Webhook:
+                targetPopup.selectItem(withTitle: "T3 Code Webhook URL…")
+            case .codexSession:
+                targetPopup.selectItem(withTitle: "Custom Codex CLI session ID…")
+            default:
+                targetPopup.insertItem(withTitle: "Current: \(item.sessionTitle)", at: 0)
+                targetPopup.item(at: 0)?.representedObject = ResumeTargetChoice(.saved(item.target, item.sessionTitle))
+                targetPopup.selectItem(at: 0)
+            }
+        }
+
+        if targetPopup.indexOfSelectedItem < 0 { targetPopup.selectItem(at: 0) }
         let tableView = NSTableView()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Target"))
         column.resizingMask = .autoresizingMask
@@ -725,7 +908,7 @@ final class MenuViewController: NSViewController {
         tableView.rowHeight = 22
         tableView.intercellSpacing = NSSize(width: 0, height: 2)
         tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.allowsEmptySelection = false
+        tableView.allowsEmptySelection = true
 
         let resultsScroll = NSScrollView()
         resultsScroll.documentView = tableView
@@ -750,23 +933,29 @@ final class MenuViewController: NSViewController {
         customIDField.translatesAutoresizingMaskIntoConstraints = false
         customIDField.isHidden = !(recentT3.isEmpty && recentCodex.isEmpty)
 
+        if let item {
+            switch item.target {
+            case let .t3Webhook(url): customIDField.stringValue = url
+            case let .codexSession(id): customIDField.stringValue = id
+            default: break
+            }
+        }
+
         let modelPopup = NSPopUpButton()
         modelPopup.translatesAutoresizingMaskIntoConstraints = false
-        let modelChoices: [(label: String, value: String?)] = [
-            ("Default (keep thread model)", nil),
+        let modelChoices: [(label: String, value: String)] = [
             ("GPT-6.3-Astra", "gpt-6.3-astra"),
             ("GPT-6.2-Sol", "gpt-6.2-sol"),
             ("GPT-6-Luna", "gpt-6-luna"),
         ]
         for choice in modelChoices {
             modelPopup.addItem(withTitle: choice.label)
-            modelPopup.lastItem?.representedObject = choice.value as AnyObject?
+            modelPopup.lastItem?.representedObject = choice.value
         }
 
         let thinkingPopup = NSPopUpButton()
         thinkingPopup.translatesAutoresizingMaskIntoConstraints = false
-        let thinkingChoices: [(label: String, value: String?)] = [
-            ("Default", nil),
+        let thinkingChoices: [(label: String, value: String)] = [
             ("Low", "low"),
             ("Medium", "medium"),
             ("High", "high"),
@@ -774,12 +963,23 @@ final class MenuViewController: NSViewController {
         ]
         for choice in thinkingChoices {
             thinkingPopup.addItem(withTitle: choice.label)
-            thinkingPopup.lastItem?.representedObject = choice.value as AnyObject?
+            thinkingPopup.lastItem?.representedObject = choice.value
+        }
+
+        for (popup, value) in [(modelPopup, item?.model ?? "gpt-6.2-sol"),
+                               (thinkingPopup, item?.thinkingLevel ?? "low")] {
+            if let index = popup.itemArray.firstIndex(where: { ($0.representedObject as? String) == value }) {
+                popup.selectItem(at: index)
+            } else {
+                popup.addItem(withTitle: value)
+                popup.lastItem?.representedObject = value
+                popup.select(popup.lastItem)
+            }
         }
 
         let promptScroll = NSTextView.scrollableTextView()
         let promptTextView = (promptScroll.documentView as? NSTextView) ?? NSTextView()
-        promptTextView.string = ScheduledContinuation.defaultPrompt
+        promptTextView.string = item?.prompt ?? ScheduledContinuation.defaultPrompt
         promptTextView.font = .systemFont(ofSize: 13)
         promptTextView.isEditable = true
         promptTextView.isSelectable = true
@@ -802,15 +1002,22 @@ final class MenuViewController: NSViewController {
         promptScroll.translatesAutoresizingMaskIntoConstraints = false
         promptScroll.heightAnchor.constraint(equalToConstant: 64).isActive = true
 
-        let repeatCheckbox = NSButton(checkboxWithTitle: "Repeat on each usage reset until cancelled", target: nil, action: nil)
-        repeatCheckbox.state = .off
+        let batchCheckbox = PointerButton(checkboxWithTitle: "Batch schedule messages", target: nil, action: nil)
+        batchCheckbox.isHidden = true
+        let batchEditor = BatchMessageEditor(textView: promptTextView)
+        let batchControls = NSStackView(views: [batchEditor.picker, batchEditor.add, batchEditor.remove])
+        batchControls.spacing = 6
+        batchControls.isHidden = true
+
+        let repeatCheckbox = PointerButton(checkboxWithTitle: "Repeat on each usage reset until cancelled", target: nil, action: nil)
+        repeatCheckbox.state = item?.repeatOnReset == true ? .on : .off
         repeatCheckbox.translatesAutoresizingMaskIntoConstraints = false
 
         let triggerPopup = NSPopUpButton()
         triggerPopup.translatesAutoresizingMaskIntoConstraints = false
         triggerPopup.addItem(withTitle: "On usage reset")
         triggerPopup.addItem(withTitle: "At specific time")
-        if !existingPending.isEmpty {
+        if !parents.isEmpty {
             triggerPopup.addItem(withTitle: "After queued message")
         }
 
@@ -822,8 +1029,8 @@ final class MenuViewController: NSViewController {
 
         let parentPopup = NSPopUpButton()
         parentPopup.translatesAutoresizingMaskIntoConstraints = false
-        for pending in existingPending {
-            parentPopup.addItem(withTitle: "After: \(pending.sessionTitle)")
+        for pending in parents {
+            parentPopup.addItem(withTitle: "After: \(queuedTitle(pending))")
             parentPopup.lastItem?.representedObject = pending.id as AnyObject
         }
         parentPopup.isHidden = true
@@ -836,6 +1043,7 @@ final class MenuViewController: NSViewController {
         }
         conditionPopup.isHidden = true
 
+        @MainActor
         final class TriggerVisibilityHandler: NSObject {
             let triggerPopup: NSPopUpButton
             let datePicker: NSDatePicker
@@ -843,6 +1051,7 @@ final class MenuViewController: NSViewController {
             let conditionPopup: NSPopUpButton
             let hasPending: Bool
             let alert: NSAlert
+            var resize: (() -> Void)?
 
             init(
                 triggerPopup: NSPopUpButton,
@@ -866,7 +1075,7 @@ final class MenuViewController: NSViewController {
                 let showAfter = hasPending && (idx == 2)
                 parentPopup.isHidden = !showAfter
                 conditionPopup.isHidden = !showAfter
-                alert.layout()
+                resize?()
             }
         }
 
@@ -875,12 +1084,29 @@ final class MenuViewController: NSViewController {
             datePicker: datePicker,
             parentPopup: parentPopup,
             conditionPopup: conditionPopup,
-            hasPending: !existingPending.isEmpty,
+            hasPending: !parents.isEmpty,
             alert: alert
         )
         triggerPopup.target = triggerHandler
         triggerPopup.action = #selector(TriggerVisibilityHandler.triggerChanged)
 
+        if let item {
+            switch item.trigger {
+            case .onQuotaReset: break
+            case let .atTime(date, _):
+                triggerPopup.selectItem(at: 1)
+                datePicker.dateValue = date
+            case let .afterItem(parentID, condition, _):
+                triggerPopup.selectItem(at: 2)
+                parentPopup.selectItem(at: parentPopup.itemArray.firstIndex {
+                    $0.representedObject as? UUID == parentID
+                } ?? -1)
+                conditionPopup.selectItem(at: DependencyCondition.allCases.firstIndex(of: condition) ?? 0)
+            }
+        }
+
+        stack.addArrangedSubview(NSTextField(labelWithString: "Account"))
+        stack.addArrangedSubview(accountPopup)
         stack.addArrangedSubview(NSTextField(labelWithString: "Target thread / session"))
         stack.addArrangedSubview(targetPopup)
         stack.addArrangedSubview(searchField)
@@ -888,15 +1114,23 @@ final class MenuViewController: NSViewController {
         stack.addArrangedSubview(NSTextField(labelWithString: "When to send"))
         stack.addArrangedSubview(triggerPopup)
         stack.addArrangedSubview(datePicker)
-        if !existingPending.isEmpty {
+        if !parents.isEmpty {
             stack.addArrangedSubview(parentPopup)
             stack.addArrangedSubview(conditionPopup)
         }
-        stack.addArrangedSubview(NSTextField(labelWithString: "Model"))
+        modelPopup.isHidden = !hasCodexOptions
+        thinkingPopup.isHidden = !hasCodexOptions
+        let modelLabel = NSTextField(labelWithString: "Model")
+        modelLabel.isHidden = !hasCodexOptions
+        let thinkingLabel = NSTextField(labelWithString: "Thinking level")
+        thinkingLabel.isHidden = !hasCodexOptions
+        stack.addArrangedSubview(modelLabel)
         stack.addArrangedSubview(modelPopup)
-        stack.addArrangedSubview(NSTextField(labelWithString: "Thinking level"))
+        stack.addArrangedSubview(thinkingLabel)
         stack.addArrangedSubview(thinkingPopup)
         stack.addArrangedSubview(NSTextField(labelWithString: "Message"))
+        stack.addArrangedSubview(batchCheckbox)
+        stack.addArrangedSubview(batchControls)
         stack.addArrangedSubview(promptScroll)
         stack.addArrangedSubview(repeatCheckbox)
 
@@ -907,6 +1141,7 @@ final class MenuViewController: NSViewController {
             stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            accountPopup.widthAnchor.constraint(equalTo: stack.widthAnchor),
             targetPopup.widthAnchor.constraint(equalTo: stack.widthAnchor),
             searchField.widthAnchor.constraint(equalTo: stack.widthAnchor),
             customIDField.widthAnchor.constraint(equalTo: stack.widthAnchor),
@@ -938,8 +1173,24 @@ final class MenuViewController: NSViewController {
         tableView.dataSource = handler
         tableView.delegate = handler
         alert.accessoryView = container
+        handler.updateExtraFields = { [weak handler] in
+            var newProject = false
+            if case .t3NewThread? = handler?.selectedChoice?.kind { newProject = true }
+            batchCheckbox.isHidden = item != nil || !newProject
+            batchControls.isHidden = batchCheckbox.isHidden || batchCheckbox.state != .on
+            batchEditor.setActive(!batchControls.isHidden)
+        }
+        batchCheckbox.target = handler
+        batchCheckbox.action = #selector(PopupVisibilityHandler.selectionChanged)
+        triggerHandler.resize = { [weak handler] in handler?.selectionChanged() }
         handler.rebuildResults()
-        handler.selectionChanged()
+        if let preview {
+            batchCheckbox.state = item == nil ? .on : .off
+            triggerHandler.triggerChanged()
+            try preview.render(container)
+            return
+        }
+        triggerHandler.triggerChanged()
 
         let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "w" {
@@ -964,116 +1215,144 @@ final class MenuViewController: NSViewController {
             return event
         }
 
+        alert.window.level = .floating
         NSApp.activate(ignoringOtherApps: true)
-        let response = withExtendedLifetime((handler, triggerHandler)) {
-            alert.runModal()
+        defer {
+            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+            if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
+            if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
         }
-        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-        if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
-        if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
-        guard response == .alertFirstButtonReturn else { return }
 
-        let prompt = promptTextView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalPrompt = prompt.isEmpty ? ScheduledContinuation.defaultPrompt : prompt
-        let selectedModel = modelPopup.selectedItem?.representedObject as? String
-        let selectedThinking = thinkingPopup.selectedItem?.representedObject as? String
-        let repeatOnReset = (repeatCheckbox.state == .on)
+        while withExtendedLifetime((handler, triggerHandler), { alert.runModal() }) == .alertFirstButtonReturn {
+            do {
+                guard let choice = handler.selectedChoice,
+                      let accountID = accountPopup.selectedItem?.representedObject as? String else {
+                    throw ScheduleFormError("Choose an account and a target.")
+                }
 
-        let selectedTrigger: ScheduleTrigger
-        switch triggerPopup.indexOfSelectedItem {
-        case 1:
-            selectedTrigger = .atTime(datePicker.dateValue, waitForQuota: false)
-        case 2:
-            if let parentID = parentPopup.selectedItem?.representedObject as? UUID {
-                let rawCond = conditionPopup.selectedItem?.representedObject as? String
-                let cond = rawCond.flatMap(DependencyCondition.init(rawValue:)) ?? .threadCompleted
-                selectedTrigger = .afterItem(parentID: parentID, condition: cond, delaySeconds: 0)
-            } else {
-                selectedTrigger = .onQuotaReset(resetsAt: resetAt, bufferSeconds: ScheduledContinuation.defaultBufferSeconds)
+                let target: ContinuationTarget
+                let title: String
+                let custom = customIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let secondary = accountID == CodexAccountSelection.secondaryID
+                switch choice.kind {
+                case let .saved(savedTarget, savedTitle):
+                    (target, title) = (savedTarget, savedTitle)
+                case let .t3NewThread(project):
+                    guard project.isSecondary == secondary else {
+                        throw ScheduleFormError("Choose a project in the selected account’s T3 environment.")
+                    }
+                    (target, title) = (.t3NewThread(projectID: project.id, projectName: project.title),
+                                       "New thread (\(project.title))")
+                case let .sameThreadAs(parentID, parentTitle):
+                    (target, title) = (.sameThreadAs(parentItemID: parentID), "Same thread: \(parentTitle)")
+                case let .t3Thread(session):
+                    guard secondaryThreads.contains(where: { $0.id == session.id }) == secondary else {
+                        throw ScheduleFormError("Choose a thread in the selected account’s T3 environment.")
+                    }
+                    (target, title) = (.t3Thread(id: session.id), session.title)
+                case let .codexSession(id, name):
+                    (target, title) = (.codexSession(id: id), name)
+                case .t3Webhook:
+                    guard let url = URL(string: custom), ["http", "https"].contains(url.scheme?.lowercased()),
+                          url.host != nil else { throw ScheduleFormError("Enter an HTTP or HTTPS webhook URL.") }
+                    (target, title) = (.t3Webhook(url: custom), "T3 Webhook")
+                case .customCodex:
+                    guard hasCodexOptions else { throw ScheduleFormError("Choose a Codex account to schedule a Codex CLI session.") }
+                    guard !custom.isEmpty else { throw ScheduleFormError("Enter a Codex session ID or name.") }
+                    (target, title) = (.codexSession(id: custom), recentCodex.first { $0.id == custom }?.title
+                                       ?? (item?.target == .codexSession(id: custom) ? item?.sessionTitle : nil) ?? custom)
+                }
+
+                if case .t3Thread = target, let session = recentT3.first(where: { $0.id == target.sessionID }) {
+                    let threadAccount = CodexAccountSelection.accountID(forInstance: session.providerID)
+                    if threadAccount != nil || CodexAccountSelection.home(for: accountID) != nil,
+                       threadAccount != accountID {
+                        throw ScheduleFormError("Select the account used by this thread.")
+                    }
+                }
+                if case let .sameThreadAs(parentID) = target,
+                   let parent = ContinuationStore.shared.items.first(where: { $0.id == parentID }),
+                   parent.providerID != accountID {
+                    throw ScheduleFormError("Select the account used by the parent thread.")
+                }
+
+                if case .t3NewThread = target, !secondary, CodexAccountSelection.home(for: accountID) != nil,
+                   CodexAccountSelection.t3Instances(for: accountID).isEmpty {
+                    throw ScheduleFormError("Set up an enabled T3 Code provider for this Codex home before scheduling a new thread.")
+                }
+
+                let binding = try CodexAccountSelection.secondaryT3Binding(for: accountID, target: target)
+                if let binding {
+                    if case let .t3NewThread(id, _, _, _, _) = target,
+                       !projects.contains(where: { $0.id == id && $0.isSecondary }) {
+                        throw ScheduleFormError("Choose a project in the secondary T3 environment.")
+                    }
+                    if case let .sameThreadAs(id) = target,
+                       !ContinuationStore.shared.items.contains(where: {
+                           $0.id == id && $0.t3EnvironmentID == binding.id && $0.codexIdentity == binding.identity
+                       }) {
+                        throw ScheduleFormError("Choose a parent scheduled for this secondary T3 environment.")
+                    }
+                }
+
+                let quotaReset: Date
+                if accountID == provider.id, case let .onQuotaReset(savedReset, _)? = item?.trigger {
+                    quotaReset = savedReset
+                } else {
+                    quotaReset = blockedResetDate(for: accountID) ?? upcomingResetDate(for: accountID)
+                        ?? Date().addingTimeInterval(3600)
+                }
+                let selectedTrigger: ScheduleTrigger
+                switch triggerPopup.indexOfSelectedItem {
+                case 1:
+                    let waitForQuota = if case let .atTime(_, wait)? = item?.trigger { wait } else { false }
+                    selectedTrigger = .atTime(datePicker.dateValue, waitForQuota: waitForQuota)
+                case 2:
+                    guard let parentID = parentPopup.selectedItem?.representedObject as? UUID else {
+                        throw ScheduleFormError("Choose a queued message to wait for.")
+                    }
+                    let raw = conditionPopup.selectedItem?.representedObject as? String
+                    let condition = raw.flatMap(DependencyCondition.init(rawValue:)) ?? .threadCompleted
+                    let delay = if case let .afterItem(_, _, seconds)? = item?.trigger { seconds } else { 0.0 }
+                    selectedTrigger = .afterItem(parentID: parentID, condition: condition, delaySeconds: delay)
+                default:
+                    selectedTrigger = .onQuotaReset(resetsAt: quotaReset,
+                        bufferSeconds: item?.bufferSeconds ?? ScheduledContinuation.defaultBufferSeconds)
+                }
+
+                let prompts = batchEditor.prompts()
+                if !batchControls.isHidden,
+                   prompts.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+                    throw ScheduleFormError("Enter text for each batch message.")
+                }
+                let entries = prompts.map { rawPrompt in
+                    let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                    return ScheduledContinuation(
+                        id: item?.id ?? UUID(), providerID: accountID,
+                        codexIdentity: binding?.identity ?? CodexAccountSelection.identityKey(for: accountID),
+                        t3EnvironmentID: binding?.id,
+                        target: target, sessionTitle: title,
+                        prompt: prompt.isEmpty ? ScheduledContinuation.defaultPrompt : prompt,
+                        model: hasCodexOptions ? modelPopup.selectedItem?.representedObject as? String : item?.model,
+                        thinkingLevel: hasCodexOptions ? thinkingPopup.selectedItem?.representedObject as? String : item?.thinkingLevel,
+                        repeatOnReset: repeatCheckbox.state == .on,
+                        scheduledFor: selectedTrigger.scheduledDate ?? item?.scheduledFor ?? quotaReset,
+                        bufferSeconds: item?.bufferSeconds ?? ScheduledContinuation.defaultBufferSeconds,
+                        trigger: selectedTrigger, cancelOnParentFailure: item?.cancelOnParentFailure ?? true,
+                        isPaused: item?.isPaused ?? false, createdAt: item?.createdAt ?? Date()
+                    )
+                }
+                try ContinuationStore.shared.saveScheduledMessages(entries, editing: item?.id)
+                return
+            } catch {
+                alert.informativeText = error.localizedDescription
             }
-        default:
-            selectedTrigger = .onQuotaReset(resetsAt: resetAt, bufferSeconds: ScheduledContinuation.defaultBufferSeconds)
         }
+    }
 
-        guard let choice = handler.selectedChoice else { return }
-        switch choice.kind {
-        case let .t3NewThread(project):
-            ContinuationStore.shared.schedule(
-                providerID: provider.id,
-                target: .t3NewThread(projectID: project.id, projectName: project.title),
-                sessionTitle: "New thread (\(project.title))",
-                prompt: finalPrompt,
-                model: selectedModel,
-                thinkingLevel: selectedThinking,
-                repeatOnReset: repeatOnReset,
-                resetsAt: resetAt,
-                trigger: selectedTrigger
-            )
-        case let .sameThreadAs(parentID, parentTitle):
-            ContinuationStore.shared.schedule(
-                providerID: provider.id,
-                target: .sameThreadAs(parentItemID: parentID),
-                sessionTitle: "Same thread: \(parentTitle)",
-                prompt: finalPrompt,
-                model: selectedModel,
-                thinkingLevel: selectedThinking,
-                repeatOnReset: repeatOnReset,
-                resetsAt: resetAt,
-                trigger: selectedTrigger
-            )
-        case let .t3Thread(session):
-            ContinuationStore.shared.schedule(
-                providerID: provider.id,
-                target: .t3Thread(id: session.id),
-                sessionTitle: session.title,
-                prompt: finalPrompt,
-                model: selectedModel,
-                thinkingLevel: selectedThinking,
-                repeatOnReset: repeatOnReset,
-                resetsAt: resetAt,
-                trigger: selectedTrigger
-            )
-        case let .codexSession(id, title):
-            ContinuationStore.shared.schedule(
-                providerID: provider.id,
-                target: .codexSession(id: id),
-                sessionTitle: title,
-                prompt: finalPrompt,
-                model: selectedModel,
-                thinkingLevel: selectedThinking,
-                repeatOnReset: repeatOnReset,
-                resetsAt: resetAt,
-                trigger: selectedTrigger
-            )
-        case .t3Webhook:
-            let webhookURL = customIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !webhookURL.isEmpty else { return }
-            ContinuationStore.shared.schedule(
-                providerID: provider.id,
-                target: .t3Webhook(url: webhookURL),
-                sessionTitle: "T3 Webhook",
-                prompt: finalPrompt,
-                model: selectedModel,
-                thinkingLevel: selectedThinking,
-                repeatOnReset: repeatOnReset,
-                resetsAt: resetAt,
-                trigger: selectedTrigger
-            )
-        case .customCodex:
-            let customID = customIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !customID.isEmpty else { return }
-            ContinuationStore.shared.schedule(
-                providerID: provider.id,
-                target: .codexSession(id: customID),
-                sessionTitle: customID,
-                prompt: finalPrompt,
-                model: selectedModel,
-                thinkingLevel: selectedThinking,
-                repeatOnReset: repeatOnReset,
-                resetsAt: resetAt,
-                trigger: selectedTrigger
-            )
-        }
+    private struct ScheduleFormError: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
     }
 
     private func handleToggleContinuation(for session: AgentSession) {
@@ -1223,7 +1502,7 @@ final class MenuViewController: NSViewController {
     }
 }
 
-final class PointerButton: NSButton {
+class PointerButton: NSButton {
     override func resetCursorRects() {
         super.resetCursorRects()
         addCursorRect(bounds, cursor: .pointingHand)

@@ -27,7 +27,16 @@ final class AppSettings {
         static let preventIdleSleepWhileWorking = "preventIdleSleepWhileWorking"
         static let preventSleepOnBattery = "preventSleepOnBattery"
         static let preventSleepMinBatteryPercent = "preventSleepMinBatteryPercent"
+        static let showAllCodexAccounts = "showAllCodexAccounts"
         static let selectedCodexAccountID = "selectedCodexAccountID"
+    }
+
+    var showAllCodexAccounts: Bool {
+        didSet {
+            guard showAllCodexAccounts != oldValue else { return }
+            defaults.set(showAllCodexAccounts, forKey: Key.showAllCodexAccounts)
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
     }
 
     /// The Codex account picked in the popover; also drives the menu-bar number.
@@ -153,6 +162,7 @@ final class AppSettings {
         preventSleepOnBattery = defaults.object(forKey: Key.preventSleepOnBattery) as? Bool ?? false
         let storedBattery = defaults.object(forKey: Key.preventSleepMinBatteryPercent) as? Int ?? 25
         preventSleepMinBatteryPercent = min(max(storedBattery, 5), 95)
+        showAllCodexAccounts = defaults.bool(forKey: Key.showAllCodexAccounts)
         selectedCodexAccountID = defaults.string(forKey: Key.selectedCodexAccountID)
         launchAtLogin = Self.isLoginEnabled
     }

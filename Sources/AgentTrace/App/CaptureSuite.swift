@@ -8,17 +8,20 @@ enum CaptureSuite {
             return false
         }
         let outputDir = URL(fileURLWithPath: args[idx + 1], isDirectory: true)
-        do {
-            try captureAll(to: outputDir)
-            NSApplication.shared.terminate(nil)
-            exit(0)
-        } catch {
-            fputs("Capture failed: \(error.localizedDescription)\n", stderr)
-            exit(1)
+        Task { @MainActor in
+            do {
+                try await captureAll(to: outputDir)
+                NSApplication.shared.terminate(nil)
+                exit(0)
+            } catch {
+                fputs("Capture failed: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
         }
+        return true
     }
 
-    private static func captureAll(to dir: URL) throws {
+    private static func captureAll(to dir: URL) async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let now = Date()
@@ -87,7 +90,7 @@ enum CaptureSuite {
 
         let prevHidden = AppSettings.shared.hiddenProviderIDs
         let prevMonitoring = AppSettings.shared.sessionMonitoringEnabled
-        AppSettings.shared.hiddenProviderIDs = ["claude", "opencode"]
+        AppSettings.shared.hiddenProviderIDs = ["claude", "opencode", CodexAccountSelection.secondaryID]
         AppSettings.shared.sessionMonitoringEnabled = true
         defer {
             AppSettings.shared.hiddenProviderIDs = prevHidden
@@ -97,6 +100,57 @@ enum CaptureSuite {
         // 1. Popover (Usage tab)
         let menuController = MenuViewController(store: store, sessionStore: sessionStore)
         try renderPNG(menuController.view, width: 320, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent("popover.png"))
+
+        let overflow = MenuViewController(store: store, sessionStore: sessionStore)
+        overflow.maximumUsageHeight = 300
+        overflow.usageScroll.scrollerStyle = .legacy
+        overflow.view.frame.size = overflow.view.fittingSize
+        overflow.usageScroll.autohidesScrollers = false
+        overflow.view.layoutSubtreeIfNeeded()
+        if let document = overflow.usageScroll.documentView {
+            document.scrollToVisible(NSRect(x: 0, y: document.bounds.maxY - 1, width: 1, height: 1))
+        }
+        try renderPNG(overflow.view, width: 320, fill: NSColor(white: 0.118, alpha: 1),
+                      to: dir.appendingPathComponent("popover-scrolled.png"))
+
+        let accounts = [
+            CodexProvider(homeDirectory: dir.appendingPathComponent("fixture-primary")),
+            CodexProvider(id: "codex-secondary", displayName: "Codex 2", homeDirectory: dir.appendingPathComponent("fixture-secondary"))
+        ]
+        let primary = ProviderState.loaded(ProviderUsage(
+            fiveHour: UsageWindow(usedPercent: 32, resetsAt: now.addingTimeInterval(16920)),
+            weekly: UsageWindow(usedPercent: 5, resetsAt: now.addingTimeInterval(601200)), planLabel: "Plus"))
+        let secondary = ProviderState.loaded(ProviderUsage(
+            fiveHour: UsageWindow(usedPercent: 84, resetsAt: now.addingTimeInterval(4320)),
+            weekly: UsageWindow(usedPercent: 47, resetsAt: now.addingTimeInterval(201600)), planLabel: "Pro"))
+        let scheduled = ScheduledContinuation(
+            providerID: accounts[0].id, target: .t3NewThread(projectID: "fixture", projectName: "Agent Trace"),
+            sessionTitle: "New thread (Agent Trace)", prompt: "Check scheduled message layout",
+            scheduledFor: now.addingTimeInterval(3600))
+        let previewProject = T3ProjectRecord(id: "fixture", title: "Agent Trace", workspaceRoot: nil)
+        for (name, item) in [("schedule-edit", scheduled), ("schedule-batch", nil), ("schedule-secondary", nil)] {
+            let isSecondary = name == "schedule-secondary"
+            var project = previewProject
+            project.isSecondary = isSecondary
+            try await menuController.presentScheduleResumeDialog(
+                for: accounts[isSecondary ? 1 : 0], resetAt: scheduled.scheduledFor, editing: item,
+                preview: (project, { view in
+                    try renderPNG(view, width: 320, fill: NSColor(white: 0.118, alpha: 1),
+                                  to: dir.appendingPathComponent(name + ".png"))
+                }))
+        }
+        for (name, state) in [("accounts", secondary), ("accounts-error", .failed("Sign in again.")), ("accounts-loading", .loading)] {
+            let card = ProviderCardView(
+                sections: [.init(provider: accounts[0], state: primary, email: "personal@example.com", pending: [scheduled]),
+                           .init(provider: accounts[1], state: state, email: "long-work-account-name@example.com")],
+                showResetCountdown: name == "accounts", accounts: accounts, onSelectAccount: { _ in },
+                onScheduleResume: { _ in }, onCancelResume: { _ in })
+            card.widthAnchor.constraint(equalToConstant: 288).isActive = true
+            try renderPNG(card, width: 288, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent(name + ".png"))
+            if name == "accounts" {
+                try renderPNG(card, width: 288, fill: .white, appearance: .aqua, to: dir.appendingPathComponent("accounts-light.png"))
+            }
+        }
 
         // 1b. Popover (Config tab)
         let previewConfigs = ConfigStore.preview(items: [
@@ -139,6 +193,17 @@ enum CaptureSuite {
         ])
         let configController = MenuViewController(store: store, sessionStore: sessionStore, configStore: previewConfigs, initialTab: .config)
         try renderPNG(configController.view, width: 320, fill: NSColor(white: 0.118, alpha: 1), to: dir.appendingPathComponent("popover-config.png"))
+
+        let skills = (1...14).map { index in
+            ConfigItem(id: "skill-\(index)", tool: .codex, category: .skills, title: "Example skill \(index)",
+                       subtitle: "~/.codex/skills/example-\(index)/SKILL.md",
+                       fileURL: URL(fileURLWithPath: "/Users/example/.codex/skills/example-\(index)/SKILL.md"),
+                       previewLines: "Example")
+        }
+        let longConfig = MenuViewController(store: store, sessionStore: sessionStore,
+                                            configStore: .preview(items: skills), initialTab: .config)
+        try renderPNG(longConfig.view, width: 320, fill: NSColor(white: 0.118, alpha: 1),
+                      to: dir.appendingPathComponent("popover-config-long.png"))
 
         // 1c. Popover (Access tab)
         let previewAccess = AccessAuditStore.preview(grants: [
@@ -203,8 +268,8 @@ enum CaptureSuite {
         print("Captured popover.png, menubar.png, settings.png to \(dir.path)")
     }
 
-    private static func renderPNG(_ view: NSView, width: CGFloat?, fill: NSColor? = nil, to url: URL) throws {
-        view.appearance = NSAppearance(named: .darkAqua)
+    private static func renderPNG(_ view: NSView, width: CGFloat?, fill: NSColor? = nil, appearance: NSAppearance.Name = .darkAqua, to url: URL) throws {
+        view.appearance = NSAppearance(named: appearance)
         view.layoutSubtreeIfNeeded()
         let fitting = view.fittingSize
         let size = NSSize(width: width ?? fitting.width, height: fitting.height)

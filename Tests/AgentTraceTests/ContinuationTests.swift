@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import AgentTrace
@@ -29,6 +30,135 @@ struct ContinuationTests {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-trace-continuation-tests-\(UUID().uuidString)")
             .appendingPathComponent("continuations.json")
+    }
+
+    @Test @MainActor
+    func scheduleSearchSelectsThreadIDWhenTwoResultsHaveTheSameTitle() {
+        let popup = NSPopUpButton()
+        let table = NSTableView()
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Target")))
+        let search = NSSearchField(string: "same title")
+        let handler = MenuViewController.PopupVisibilityHandler(
+            popup: popup, tableView: table, resultsScroll: NSScrollView(), searchField: search,
+            customIDField: NSTextField(), stack: NSStackView(), container: NSView(), alert: NSAlert(),
+            allT3: [], allCodex: [("first", "Same title", ""), ("second", "Same title", "")]
+        )
+        for id in ["first", "second"] {
+            let choice = MenuViewController.ResumeTargetChoice(.codexSession(id: id, title: "Same title"))
+            _ = choice.add(to: popup, title: "Codex: Same title", at: popup.numberOfItems)
+        }
+        table.dataSource = handler
+        table.delegate = handler
+        handler.rebuildResults()
+        #expect(handler.rows[0].label != handler.rows[1].label)
+        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        #expect(handler.selectedChoice?.searchKey == "codex:second")
+        #expect(search.stringValue.isEmpty)
+    }
+
+    @Test @MainActor
+    func editingPreservesDependenciesAndBatchItemsDispatchSeparately() async throws {
+        let storage = tempStorageURL()
+        defer { try? FileManager.default.removeItem(at: storage.deletingLastPathComponent()) }
+        let runner = MockRunner()
+        let store = ContinuationStore(storageURL: storage, runner: runner)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let target = ContinuationTarget.t3NewThread(projectID: "project", projectName: "Project")
+        let first = ScheduledContinuation(providerID: "codex", target: target, sessionTitle: "First",
+                                          trigger: .atTime(now.addingTimeInterval(3600)))
+        let second = ScheduledContinuation(providerID: "codex-secondary", target: target, sessionTitle: "Second",
+                                           trigger: .atTime(now))
+        let child = ScheduledContinuation(providerID: "codex", target: target, sessionTitle: "Child",
+                                          trigger: .afterItem(parentID: first.id, condition: .sent))
+        try store.saveScheduledMessages([first, second, child], editing: nil)
+        var edit = first
+        edit.trigger = .afterItem(parentID: child.id, condition: .sent)
+        #expect(throws: (any Error).self) { try store.saveScheduledMessages([edit], editing: first.id) }
+        edit.trigger = .atTime(now)
+        edit.scheduledFor = now
+        edit.prompt = "Edited"
+        try store.saveScheduledMessages([edit], editing: first.id)
+        let reloaded = ContinuationStore.load(from: storage)
+        #expect(reloaded.map(\.id) == [first.id, second.id, child.id])
+        #expect(reloaded.first?.prompt == "Edited")
+        #expect(reloaded.last?.parentID == first.id)
+        await store.evaluateDue(now: now)
+        #expect(Set(await runner.sentIDs()) == Set([first.id, second.id]))
+        #expect(throws: (any Error).self) { try store.saveScheduledMessages([edit], editing: first.id) }
+    }
+
+    @Test
+    func codexThreadStartSelectsAccountWithoutExplicitModel() async throws {
+        let directory = tempStorageURL().deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cli = directory.appendingPathComponent("t3")
+        let script = """
+        #!/bin/sh
+        [ "$1 $2 $3 $4 $5 $6 $8" = 'thread start project - --json --provider --model' ] || exit 1
+        [ -n "$9" ] || exit 1
+        cat > "$0.$7"
+        printf '{"threadId":"%s"}' "$7"
+        """
+        try script.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let instances: [String: Any] = [
+            "codex": ["driver": "codex", "config": ["homePath": CodexAuth.homeURL().path]],
+            "codex-disabled": ["driver": "codex", "enabled": false, "config": ["homePath": "~/.codex_secondary"]],
+            "work-instance": ["driver": "codex", "config": ["shadowHomePath": "~/.codex_secondary"]]
+        ]
+        let routes = [
+            "codex": CodexAccountSelection.t3Instances(for: "codex", settingsInstances: instances),
+            "codex-secondary": CodexAccountSelection.t3Instances(for: "codex-secondary", settingsInstances: instances)
+        ]
+        let runner = DefaultContinuationRunner(t3Executable: { cli.path }, codexT3Instances: { routes[$0] ?? [] },
+                                               secondaryT3Binding: { _, _ in nil })
+        for (provider, instance) in [("codex", "codex"), ("codex-secondary", "work-instance")] {
+            let item = ScheduledContinuation(providerID: provider,
+                target: .t3NewThread(projectID: "project", projectName: "Project"),
+                sessionTitle: "New thread", prompt: provider)
+            let result = try await runner.send(item)
+            #expect(result.threadID == instance)
+            #expect(try String(contentsOf: cli.appendingPathExtension(instance), encoding: .utf8) == provider)
+        }
+    }
+
+    @Test
+    func secondaryT3RoutesStartAndSendAndRejectsChangedBinding() async throws {
+        let directory = tempStorageURL().deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cli = directory.appendingPathComponent("t3")
+        let script = """
+        #!/bin/sh
+        command=$2
+        while [ "$#" -gt 0 ] && [ "$1" != '--base-dir' ]; do shift; done
+        [ "$2" = "$HOME/.t3-secondary" ] || exit 11
+        case "$command" in
+            start) cat > "$0.start"; printf '{"threadId":"thread-b"}' ;;
+            configure) printf '{"instanceId":"codex","model":"gpt-6.2-sol"}' ;;
+            send) cat > "$0.send" ;;
+            *) exit 12 ;;
+        esac
+        """
+        try script.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        let runner = DefaultContinuationRunner(t3Executable: { cli.path }, t3Token: { "primary-token" },
+            codexT3Instances: { _ in ["codex"] }, secondaryT3Binding: { _, _ in ("env-b", "login-b") })
+        func job(_ target: ContinuationTarget, environment: String?) -> ScheduledContinuation {
+            ScheduledContinuation(providerID: "codex-secondary", codexIdentity: "login-b",
+                t3EnvironmentID: environment, target: target, sessionTitle: "Secondary", prompt: "Hello")
+        }
+        let start = job(.t3NewThread(projectID: "project-b", projectName: "Project"), environment: "env-b")
+        let restored = try JSONDecoder().decode(ScheduledContinuation.self, from: JSONEncoder().encode(start))
+        #expect(try await runner.send(restored).threadID == "thread-b")
+        #expect(try await runner.send(job(.t3Thread(id: "thread-b"), environment: "env-b")).threadID == "thread-b")
+        for command in ["start", "send"] {
+            #expect(try String(contentsOf: cli.appendingPathExtension(command), encoding: .utf8) == "Hello")
+        }
+        await #expect(throws: ContinuationRunnerError.self) {
+            try await runner.send(job(.t3Thread(id: "thread-b"), environment: "different-environment"))
+        }
     }
 
     @Test("ContinuationPolicy fires onQuotaReset as soon as usage is unblocked, while repeating waits for next reset+buffer")

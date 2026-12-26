@@ -99,6 +99,13 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
             MainActor.assumeIsolated { self?.updateMenuBarImage() }
         })
         observers.append(center.addObserver(
+            forName: SessionStore.didChangeNotification,
+            object: SessionStore.shared,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateMenuBarImage() }
+        })
+        observers.append(center.addObserver(
             forName: AppSettings.didChangeNotification,
             object: AppSettings.shared,
             queue: .main
@@ -116,18 +123,13 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
             return nil
         }
         let visible = store.providers.filter { settings.isVisible($0) }
-        let codexIDs = visible.map(\.id).filter {
-            $0 == CodexAccountSelection.primaryID || $0 == CodexAccountSelection.secondaryID
+        let codex = CodexAccountSelection.Display(
+            visible: visible, showAll: false,
+            override: settings.selectedCodexAccountID, sessions: SessionStore.shared.sessions)
+        let displayed = visible.filter { provider in
+            !(provider is CodexProvider) || provider.id == codex.shown.first?.id
         }
-        let chosenCodexID = codexIDs.count > 1
-            ? CodexAccountSelection.resolve(
-                available: codexIDs, override: settings.selectedCodexAccountID,
-                sessions: SessionStore.shared.sessions)
-            : codexIDs.first
-        let tokens = visible.compactMap { provider -> MenuBarLabel.Token? in
-            if codexIDs.contains(provider.id), provider.id != chosenCodexID {
-                return nil
-            }
+        let tokens = displayed.map { provider in
             let usage = loadedUsage(provider)
             return MenuBarLabel.Token(
                 logoResource: provider.logoResource,
@@ -135,6 +137,12 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
                 locked: usage?.isBlocked ?? false
             )
         }
+        let descriptions = displayed.map { provider in
+            let usage = loadedUsage(provider)
+            let value = usage?.isBlocked == true ? "blocked" : MenuBarLabel.percentText(usage: usage)
+            return "\(provider.displayName) \(value)"
+        }
+        button.setAccessibilityLabel((["Agent Trace"] + descriptions).joined(separator: ", "))
         let image = MenuBarLabel.image(tokens: tokens)
         if button.image !== image {
             button.image = image
@@ -152,6 +160,7 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
             store: UsageStore.shared,
             sessionStore: SessionStore.shared,
             settings: AppSettings.shared,
+            onCloseMenu: { [weak self] in self?.popover?.performClose(nil) },
             onOpenSettings: { [weak self] in self?.openSettings() },
             onSelectSession: { [weak self] session in
                 if let url = session.openURL {

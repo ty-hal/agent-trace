@@ -1,28 +1,43 @@
 import AppKit
 
 final class ProviderCardView: NSView {
-    private var accountChoices: [any UsageProvider] = []
-    private var selectedAccountID = ""
-    private var onSelectAccount: ((String) -> Void)?
-    private var onScheduleResume: (() -> Void)?
-    private var onCancelResume: ((UUID) -> Void)?
+    struct Section {
+        let provider: any UsageProvider
+        let state: ProviderState
+        var email: String?
+        var pending: [ScheduledContinuation] = []
+
+        var title: String {
+            guard let email else { return provider.displayName }
+            return "\(provider.displayName) · \(email)"
+        }
+    }
+
+    private let sections: [Section]
+    private let accountChoices: [CodexProvider]
+    private let onSelectAccount: (String?) -> Void
+    private let onScheduleResume: (any UsageProvider) -> Void
+    private let onEditResume: (ScheduledContinuation) -> Void
+    private let onCancelResume: (UUID) -> Void
 
     init(
-        provider: any UsageProvider,
-        state: ProviderState,
-        showResetCountdown: Bool = true,
-        accounts: [any UsageProvider] = [],
-        onSelectAccount: ((String) -> Void)? = nil,
-        pendingResumes: [ScheduledContinuation] = [],
-        onScheduleResume: (() -> Void)? = nil,
-        onCancelResume: ((UUID) -> Void)? = nil
+        sections: [Section],
+        showResetCountdown: Bool,
+        accounts: [CodexProvider],
+        onSelectAccount: @escaping (String?) -> Void,
+        onScheduleResume: @escaping (any UsageProvider) -> Void,
+        onEditResume: @escaping (ScheduledContinuation) -> Void = { _ in },
+        onCancelResume: @escaping (UUID) -> Void
     ) {
-        super.init(frame: .zero)
+        self.sections = sections
         accountChoices = accounts
-        selectedAccountID = provider.id
         self.onSelectAccount = onSelectAccount
         self.onScheduleResume = onScheduleResume
+        self.onEditResume = onEditResume
         self.onCancelResume = onCancelResume
+        super.init(frame: .zero)
+        let provider = sections[0].provider
+        let compact = sections.count > 1
         translatesAutoresizingMaskIntoConstraints = false
 
         // Header row: logo + provider name + optional plan label
@@ -54,7 +69,7 @@ final class ProviderCardView: NSView {
             picker.toolTip = "Choose Codex account"
             headerViews[1] = picker
         }
-        if let plan = state.displayedUsage?.planLabel {
+        if !compact, let plan = sections[0].state.displayedUsage?.planLabel {
             let planLabel = NSTextField(labelWithString: plan)
             planLabel.font = .systemFont(ofSize: 12)
             planLabel.textColor = .secondaryLabelColor
@@ -72,14 +87,55 @@ final class ProviderCardView: NSView {
         let box = NSBox()
         box.boxType = .primary
         box.titlePosition = .noTitle
+        box.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         box.contentViewMargins = NSSize(width: 10, height: 10)
         box.translatesAutoresizingMaskIntoConstraints = false
 
-        let content = makeContentView(
-            state: state,
-            showResetCountdown: showResetCountdown,
-            pendingResumes: pendingResumes
-        )
+        let content = NSStackView()
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 8
+        content.translatesAutoresizingMaskIntoConstraints = false
+        for (index, section) in sections.enumerated() {
+            if compact {
+                if index > 0 {
+                    let divider = NSBox()
+                    divider.boxType = .separator
+                    content.addArrangedSubview(divider)
+                }
+                let name = NSTextField(labelWithString: section.title)
+                name.font = .systemFont(ofSize: 12, weight: .medium)
+                name.lineBreakMode = .byTruncatingMiddle
+                name.toolTip = section.title
+                name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+                let plan = NSTextField(labelWithString: section.state.displayedUsage?.planLabel ?? "")
+                plan.font = .systemFont(ofSize: 11)
+                plan.textColor = .secondaryLabelColor
+                plan.setContentHuggingPriority(.required, for: .horizontal)
+                content.addArrangedSubview(NSStackView(views: [name, NSView(), plan]))
+            }
+            content.addArrangedSubview(makeContentView(
+                state: section.state, showResetCountdown: showResetCountdown, compact: compact))
+            for item in section.pending {
+                content.addArrangedSubview(makeScheduledRow(item))
+            }
+        }
+        if sections.contains(where: { $0.state.displayedUsage != nil }) {
+            let hasPending = sections.contains { !$0.pending.isEmpty }
+            let button = PointerButton(
+                title: hasPending ? "Add scheduled message…" : "Schedule message…",
+                target: self, action: #selector(handleScheduleResume(_:)))
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: 11, weight: .medium)
+            button.image = NSImage(systemSymbolName: "clock.badge.plus", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
+            button.imagePosition = .imageLeading
+            content.addArrangedSubview(button)
+        }
+        for row in content.arrangedSubviews {
+            row.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        }
         if let boxContent = box.contentView {
             boxContent.addSubview(content)
             NSLayoutConstraint.activate([
@@ -110,38 +166,128 @@ final class ProviderCardView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func handleScheduleResume() {
-        onScheduleResume?()
+    @objc private func handleScheduleResume(_ sender: NSButton) {
+        guard sections.count > 1 else { return onScheduleResume(sections[0].provider) }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for section in sections {
+            let item = menu.addItem(withTitle: section.title, action: #selector(scheduleAccount(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = section.provider.id
+            item.isEnabled = section.state.displayedUsage != nil
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: sender)
+    }
+
+    @objc private func scheduleAccount(_ sender: NSMenuItem) {
+        guard let section = sections.first(where: { $0.provider.id == sender.representedObject as? String }) else { return }
+        onScheduleResume(section.provider)
+    }
+
+    @objc private func handleEditResume(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue,
+              let item = sections.lazy.flatMap(\.pending).first(where: { $0.id.uuidString == id }) else { return }
+        onEditResume(item)
     }
 
     @objc private func handleCancelResume(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue, let id = UUID(uuidString: raw) else { return }
-        onCancelResume?(id)
+        onCancelResume(id)
     }
 
     @objc private func showAccountMenu(_ sender: NSButton) {
         let menu = NSMenu()
+        let all = menu.addItem(withTitle: "Show all accounts", action: #selector(pickAccount(_:)), keyEquivalent: "")
+        all.target = self
+        all.state = sections.count > 1 ? .on : .off
+        menu.addItem(.separator())
         for account in accountChoices {
-            let email = (account as? CodexProvider)?.identity?.email
+            let email = account.identity?.email
             let title = email.map { "\(account.displayName) · \($0)" } ?? account.displayName
             let item = NSMenuItem(title: title, action: #selector(pickAccount(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = account.id
-            item.state = account.id == selectedAccountID ? .on : .off
+            item.state = sections.count == 1 && account.id == sections[0].provider.id ? .on : .off
             menu.addItem(item)
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: sender)
     }
 
     @objc private func pickAccount(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, id != selectedAccountID else { return }
-        onSelectAccount?(id)
+        guard sender.state != .on else { return }
+        onSelectAccount(sender.representedObject as? String)
+    }
+
+    private func makeScheduledRow(_ item: ScheduledContinuation) -> NSView {
+        let symName: String
+        if item.isPaused {
+            symName = "pause.circle.fill"
+        } else if item.parentID != nil {
+            symName = "arrow.turn.down.right"
+        } else if item.repeatOnReset {
+            symName = "repeat.circle.fill"
+        } else {
+            symName = "clock.fill"
+        }
+        var details = item.sessionTitle
+        if case .t3NewThread = item.target,
+           let firstLine = item.prompt.split(whereSeparator: \.isNewline).first {
+            details = "\(firstLine) · \(details)"
+        }
+        switch item.trigger {
+        case let .atTime(date, _):
+            details += " · \(date.formatted(date: .omitted, time: .shortened))"
+        case let .afterItem(_, condition, _):
+            details += " · \(condition.displayName.lowercased())"
+        case .onQuotaReset:
+            if item.repeatOnReset {
+                details += " · repeats"
+            }
+        }
+        if item.isPaused {
+            details += " · Paused"
+        }
+        let editButton = ScheduledMessageButton(
+            title: details, target: self, action: #selector(handleEditResume(_:)))
+        editButton.isBordered = false
+        editButton.alignment = .left
+        editButton.lineBreakMode = .byTruncatingTail
+        editButton.font = .systemFont(ofSize: 11)
+        editButton.image = NSImage(systemSymbolName: symName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
+        editButton.imagePosition = .imageLeading
+        editButton.contentTintColor = .secondaryLabelColor
+        editButton.toolTip = "Edit: \(details)"
+        editButton.setAccessibilityLabel("Edit scheduled message: \(details)")
+        editButton.identifier = NSUserInterfaceItemIdentifier(item.id.uuidString)
+        editButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        editButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let cancelButton = PointerButton()
+        cancelButton.isBordered = false
+        cancelButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Cancel scheduled message")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium))
+        cancelButton.contentTintColor = .systemRed
+        cancelButton.toolTip = "Cancel scheduled message"
+        cancelButton.identifier = NSUserInterfaceItemIdentifier(item.id.uuidString)
+        cancelButton.target = self
+        cancelButton.action = #selector(handleCancelResume(_:))
+        cancelButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        let row = NSStackView(views: [editButton, cancelButton])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        if item.parentID != nil {
+            row.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
+        }
+        return row
     }
 
     private func makeContentView(
         state: ProviderState,
         showResetCountdown: Bool,
-        pendingResumes: [ScheduledContinuation]
+        compact: Bool
     ) -> NSView {
         let container = NSView()
         container.translatesAutoresizingMaskIntoConstraints = false
@@ -174,17 +320,17 @@ final class ProviderCardView: NSView {
         case let .loaded(usage), let .stale(usage, _, _):
             let showResetCountdown = showResetCountdown && state == .loaded(usage)
             var bars: [NSView] = [
-                UsageBarView(title: usage.windowLabelPrefix + "5-hour", window: usage.fiveHour, showResetCountdown: showResetCountdown),
-                UsageBarView(title: usage.windowLabelPrefix + "Weekly", window: usage.weekly, showResetCountdown: showResetCountdown, resetStyle: .weekday),
+                UsageBarView(compact: compact, title: usage.windowLabelPrefix + "5-hour", window: usage.fiveHour, showResetCountdown: showResetCountdown),
+                UsageBarView(compact: compact, title: usage.windowLabelPrefix + "Weekly", window: usage.weekly, showResetCountdown: showResetCountdown, resetStyle: .weekday),
             ]
             for scoped in usage.modelFiveHour {
-                bars.append(UsageBarView(title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown))
+                bars.append(UsageBarView(compact: compact, title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown))
             }
             for scoped in usage.modelWeekly {
-                bars.append(UsageBarView(title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown, resetStyle: .weekday))
+                bars.append(UsageBarView(compact: compact, title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown, resetStyle: .weekday))
             }
             if let monthly = usage.monthly {
-                bars.append(UsageBarView(title: "Monthly", window: monthly, showResetCountdown: showResetCountdown, resetStyle: .date))
+                bars.append(UsageBarView(compact: compact, title: "Monthly", window: monthly, showResetCountdown: showResetCountdown, resetStyle: .date))
             }
             if let resetCredits = usage.resetCredits {
                 let count = resetCredits.availableCount
@@ -210,87 +356,10 @@ final class ProviderCardView: NSView {
                 bars.insert(label, at: 0)
             }
 
-            if !pendingResumes.isEmpty {
-                for item in pendingResumes {
-                    let icon = NSImageView()
-                    let symName: String
-                    if item.isPaused {
-                        symName = "pause.circle.fill"
-                    } else if item.parentID != nil {
-                        symName = "arrow.turn.down.right"
-                    } else if item.repeatOnReset {
-                        symName = "repeat.circle.fill"
-                    } else {
-                        symName = "clock.fill"
-                    }
-                    icon.image = NSImage(systemSymbolName: symName, accessibilityDescription: nil)?
-                        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
-                    icon.contentTintColor = item.isPaused ? .secondaryLabelColor : .controlAccentColor
-                    icon.translatesAutoresizingMaskIntoConstraints = false
-                    icon.setContentHuggingPriority(.required, for: .horizontal)
-
-                    var details = item.sessionTitle
-                    switch item.trigger {
-                    case let .atTime(date, _):
-                        details += " · \(date.formatted(date: .omitted, time: .shortened))"
-                    case let .afterItem(_, condition, _):
-                        details += " · \(condition.displayName.lowercased())"
-                    case .onQuotaReset:
-                        if item.repeatOnReset {
-                            details += " · repeats"
-                        }
-                    }
-                    if item.isPaused {
-                        details += " · Paused"
-                    }
-                    let label = NSTextField(labelWithString: details)
-                    label.font = .systemFont(ofSize: 11)
-                    label.textColor = .secondaryLabelColor
-                    label.lineBreakMode = .byTruncatingTail
-                    label.setContentHuggingPriority(.defaultLow, for: .horizontal)
-                    label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-                    let cancelButton = PointerButton()
-                    cancelButton.isBordered = false
-                    cancelButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Cancel scheduled message")?
-                        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium))
-                    cancelButton.contentTintColor = .systemRed
-                    cancelButton.toolTip = "Cancel scheduled message"
-                    cancelButton.identifier = NSUserInterfaceItemIdentifier(item.id.uuidString)
-                    cancelButton.target = self
-                    cancelButton.action = #selector(handleCancelResume(_:))
-                    cancelButton.setContentHuggingPriority(.required, for: .horizontal)
-
-                    let row = NSStackView(views: [icon, label, cancelButton])
-                    row.orientation = .horizontal
-                    row.alignment = .centerY
-                    row.spacing = 6
-                    if item.parentID != nil {
-                        row.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 0)
-                    }
-                    bars.append(row)
-                }
-            }
-
-            if onScheduleResume != nil || !pendingResumes.isEmpty {
-                let button = PointerButton(
-                    title: pendingResumes.isEmpty ? "Schedule message…" : "Add scheduled message…",
-                    target: self,
-                    action: #selector(handleScheduleResume)
-                )
-                button.bezelStyle = .rounded
-                button.controlSize = .small
-                button.font = .systemFont(ofSize: 11, weight: .medium)
-                button.image = NSImage(systemSymbolName: "clock.badge.plus", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
-                button.imagePosition = .imageLeading
-                bars.append(button)
-            }
-
             let stack = NSStackView(views: bars)
             stack.orientation = .vertical
             stack.alignment = .leading
-            stack.spacing = 10
+            stack.spacing = compact ? 6 : 10
             stack.translatesAutoresizingMaskIntoConstraints = false
             container.addSubview(stack)
             NSLayoutConstraint.activate([
@@ -338,5 +407,48 @@ final class ProviderCardView: NSView {
         }
 
         return container
+    }
+}
+
+private final class ScheduledMessageButton: PointerButton {
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas where area.owner === self { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeAlways],
+                                       owner: self))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        contentTintColor = .labelColor
+        setHoverAlpha(1)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        contentTintColor = .secondaryLabelColor
+        setHoverAlpha(0)
+    }
+
+    private let hoverBackground = CALayer()
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        wantsLayer = true
+        hoverBackground.cornerRadius = 4
+        hoverBackground.opacity = 0
+        layer?.insertSublayer(hoverBackground, at: 0)
+    }
+
+    override func layout() {
+        super.layout()
+        hoverBackground.frame = bounds
+        hoverBackground.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.16).cgColor
+    }
+
+    private func setHoverAlpha(_ opacity: Float) {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.14)
+        CATransaction.setDisableActions(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        hoverBackground.opacity = opacity
+        CATransaction.commit()
     }
 }

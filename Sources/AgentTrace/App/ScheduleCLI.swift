@@ -41,7 +41,8 @@ enum ScheduleCLI {
 
         switch subcommand {
         case "projects":
-            let projects = T3CodeSessionSource.fetchProjects()
+            let projects = rest.contains("--secondary") ? T3CodeSessionSource.fetchSecondaryProjects()
+                : T3CodeSessionSource.fetchProjects()
             if wantsJSON {
                 let payload = projects.map { p in
                     ["id": p.id, "title": p.title, "workspaceRoot": p.workspaceRoot ?? ""]
@@ -243,9 +244,12 @@ enum ScheduleCLI {
                 throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unknown triggerType: \(spec.triggerType)"])
             }
 
+            let binding = try CodexAccountSelection.secondaryT3Binding(for: spec.providerID, target: target)
             let item = ScheduledContinuation(
                 id: ids[i],
                 providerID: spec.providerID,
+                codexIdentity: binding?.identity ?? CodexAccountSelection.identityKey(for: spec.providerID),
+                t3EnvironmentID: binding?.id,
                 target: target,
                 sessionTitle: sessionTitle,
                 prompt: spec.prompt,
@@ -300,7 +304,7 @@ enum ScheduleCLI {
     private static func printUsage() {
         fputs("""
         Usage: AgentTrace --schedule <command> [options]
-          projects [--json]
+          projects [--secondary] [--json]
           list [--json]
           batch --file <path|-> [--json]
           pause <uuid> [--json]

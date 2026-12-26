@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 final class SessionStore {
-    static let shared = SessionStore()
+    static let shared = SessionStore(secondarySource: T3CodeSessionSource.secondary)
 
     static let didChangeNotification = Notification.Name("AgentTraceSessionStoreDidChange")
 
@@ -29,6 +29,7 @@ final class SessionStore {
     }
 
     private let source: any SessionSource
+    private let secondarySource: (any SessionSource)?
     private var timer: DispatchSourceTimer?
     private var scheduledInterval: TimeInterval?
     private var isPausedForSleep = false
@@ -43,8 +44,9 @@ final class SessionStore {
     private let recentWindow: TimeInterval = 15 * 60
     private let recentCap = 5
 
-    init(source: any SessionSource = T3CodeSessionSource()) {
+    init(source: any SessionSource = T3CodeSessionSource(), secondarySource: (any SessionSource)? = nil) {
         self.source = source
+        self.secondarySource = secondarySource
     }
 
     static func preview(sessions: [AgentSession], lastUpdated: Date = Date()) -> SessionStore {
@@ -145,7 +147,9 @@ final class SessionStore {
             let wasUnavailable = isUnavailable
             isUnavailable = false
             lastUpdated = Date()
-            let changed = applyAndReportChange(snapshot.sessions, failedProjectIDs: snapshot.failedProjectIDs)
+            let secondary = try? await secondarySource?.fetchSnapshot()
+            let changed = applyAndReportChange(snapshot.sessions + (secondary?.sessions ?? []),
+                failedProjectIDs: snapshot.failedProjectIDs.union(secondary?.failedProjectIDs ?? []))
             if !changed && wasUnavailable {
                 notifyChanged()
             }

@@ -71,6 +71,33 @@ For development you can also just `swift run`.
 > The first launch reads the Claude Keychain item; approve **Always Allow** once.
 > The build is ad-hoc signed so the grant persists across launches.
 
+## Schedule messages with a second Codex subscription
+
+Keep the primary T3 Code environment as it is. Sign in to a separate Codex home with your second subscribed email.
+
+```sh
+mkdir -p -m 700 "$HOME/.codex_secondary"
+env CODEX_HOME="$HOME/.codex_secondary" codex login --device-auth
+```
+
+Use a private browser window to open the device sign-in page. If your account has device sign-in disabled, run `env CODEX_HOME="$HOME/.codex_secondary" codex login` for browser sign-in. The secondary home needs file-based credential storage, which you can set with `cli_auth_credentials_store = "file"` in its `config.toml`.
+
+From this repo, start the loopback-only secondary environment and leave it running while messages are scheduled.
+
+```sh
+./Scripts/t3-secondary.sh
+```
+
+In another terminal, run `./Scripts/t3-secondary.sh pair` and open the T3 desktop pairing link. Add each project you want to use once, either in the paired environment in T3 Code or with:
+
+```sh
+t3 project add --base-dir "$HOME/.t3-secondary" /absolute/path/to/project
+```
+
+In Agent Trace, pick the second account and choose a **Secondary T3** thread or **New secondary T3 thread**. Pending messages are bound to that environment and login. If you previously scheduled a secondary T3 message, edit it and choose the target in the new environment.
+
+For batch scheduling, list secondary project IDs with `AgentTrace --schedule projects --secondary --json` and set `providerID` to `codex-secondary` in the batch. Keep the secondary T3 runtime and Agent Trace running for unattended dispatch. Restart the secondary runtime after changing its Codex login.
+
 ## Release process (notarized) & Homebrew
 
 Bump `APP_VERSION` in `Scripts/build-app.sh`, then:

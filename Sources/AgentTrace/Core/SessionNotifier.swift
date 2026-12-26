@@ -48,7 +48,13 @@ final class SessionNotifier: NSObject, UNUserNotificationCenterDelegate {
         return granted
     }
 
+    static func shouldNotify(_ session: AgentSession) -> Bool {
+        !(session.isSubagent && session.state == .completed)
+    }
+
     func notify(sessions: [AgentSession]) {
+        let sessions = sessions.filter(Self.shouldNotify)
+        guard !sessions.isEmpty else { return }
         guard AppSettings.shared.sessionNotificationsEnabled else { return }
         guard Bundle.main.bundleIdentifier != nil else { return }
         configureIfPossible()

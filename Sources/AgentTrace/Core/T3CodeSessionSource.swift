@@ -45,12 +45,16 @@ struct T3ProjectRecord: Equatable, Sendable {
     let id: String
     let title: String
     let workspaceRoot: String?
+    var isSecondary = false
 }
 
 /// Read-only T3 Code session source: queries `statev2.sqlite` directly with `stat()` change detection.
 final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
     var commandTimeout: TimeInterval = 5
+    static let secondary = T3CodeSessionSource(stateDatabasePath: CodexAccountSelection.secondaryT3Database,
+                                               isSecondary: true)
     var stateDatabasePath: String
+    private let isSecondary: Bool
     /// Only threads updated within this window (or currently running) are loaded.
     var recentWindow: TimeInterval = 2 * 60 * 60
 
@@ -74,10 +78,12 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
 
     init(
         stateDatabasePath: String = T3CodeSessionSource.defaultStateDatabasePath(),
-        recentWindow: TimeInterval = 2 * 60 * 60
+        recentWindow: TimeInterval = 2 * 60 * 60,
+        isSecondary: Bool = false
     ) {
         self.stateDatabasePath = stateDatabasePath
         self.recentWindow = recentWindow
+        self.isSecondary = isSecondary
     }
 
     static func defaultStateDatabasePath(
@@ -93,6 +99,12 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
 
     func fetchSnapshot() async throws -> SessionSnapshot {
         fetchSnapshotSync()
+    }
+
+    static func fetchSecondaryProjects() -> [T3ProjectRecord] {
+        fetchProjects(dbPath: CodexAccountSelection.secondaryT3Database).map {
+            T3ProjectRecord(id: $0.id, title: $0.title, workspaceRoot: $0.workspaceRoot, isSecondary: true)
+        }
     }
 
     static func fetchProjects(
@@ -295,7 +307,8 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
 
             sessions.append(AgentSession(
                 id: threadID,
-                providerID: AgentSessionMapping.normalizeProviderID(providerRaw),
+                providerID: isSecondary && providerRaw == CodexAccountSelection.primaryID
+                    ? CodexAccountSelection.secondaryID : AgentSessionMapping.normalizeProviderID(providerRaw),
                 model: modelRaw.nonBlank,
                 thinkingMode: thinkingMode,
                 projectID: projectID,
@@ -325,7 +338,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         )
     }
 
-    private static func loadEnvironmentID(forDatabasePath dbPath: String) -> String? {
+    static func loadEnvironmentID(forDatabasePath dbPath: String) -> String? {
         let dir = (dbPath as NSString).deletingLastPathComponent
         let envPath = (dir as NSString).appendingPathComponent("environment-id")
         return try? String(contentsOfFile: envPath, encoding: .utf8).nonBlank

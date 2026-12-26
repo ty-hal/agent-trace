@@ -135,13 +135,52 @@ struct SessionStoreTests {
         #expect(recent.first?.id == "r1")
     }
 
+    @Test func childCompletionIsAuditedButOnlyParentCompletionNotifies() {
+        let parent = sample(id: "parent", state: .working, provider: "codex")
+        let child = sample(id: "child", state: .working, provider: "codex", isSubagent: true)
+        let store = SessionStore.preview(sessions: [parent, child])
+        let done = sample(id: "child", state: .completed, provider: "codex", isSubagent: true)
+        #expect(store.apply([parent, done]).isEmpty)
+        let transitions = store.apply([parent, done])
+        #expect(transitions.map(\.id) == ["child"])
+        #expect(transitions.filter(SessionNotifier.shouldNotify).isEmpty)
+        let finished = sample(id: "parent", state: .completed, provider: "codex")
+        #expect(store.apply([finished, done]).isEmpty)
+        #expect(store.apply([finished, done]).filter(SessionNotifier.shouldNotify).map(\.id) == ["parent"])
+        #expect(store.apply([finished, done]).isEmpty)
+        for state in [AgentSessionState.failed, .waitingForInput] {
+            #expect(SessionNotifier.shouldNotify(sample(id: "child", state: state, provider: "codex", isSubagent: true)))
+        }
+    }
+
+    @Test func accountDisplayRespectsSelectionVisibilityAndDuplicateLogins() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let accounts = try ["codex", "codex-secondary"].map { id in
+            let home = root.appendingPathComponent(id)
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            return CodexProvider(id: id, homeDirectory: home)
+        }
+        func display(_ visible: [CodexProvider], all: Bool) -> CodexAccountSelection.Display {
+            .init(visible: visible, showAll: all, override: "codex-secondary", sessions: [])
+        }
+        #expect(display(accounts, all: false).shown.map(\.id) == ["codex-secondary"])
+        #expect(display(accounts, all: true).shown.map(\.id) == ["codex", "codex-secondary"])
+        #expect(display([accounts[0]], all: true).shown.map(\.id) == ["codex"])
+        for account in accounts {
+            try Data(#"{"tokens":{"account_id":"same"}}"#.utf8).write(to: CodexAuth.authURL(in: account.homeDirectory))
+        }
+        #expect(display(accounts, all: true).choices.map(\.id) == ["codex"])
+    }
+
     private func sample(
         id: String,
         state: AgentSessionState,
         provider: String,
         projectID: String = "p",
         updatedAt: Date = Date(),
-        latestRunID: String? = nil
+        latestRunID: String? = nil,
+        isSubagent: Bool = false
     ) -> AgentSession {
         AgentSession(
             id: id,
@@ -154,7 +193,7 @@ struct SessionStoreTests {
             startedAt: updatedAt.addingTimeInterval(-60),
             updatedAt: updatedAt,
             openURL: nil,
-            isSubagent: false,
+            isSubagent: isSubagent,
             latestRunID: latestRunID
         )
     }
