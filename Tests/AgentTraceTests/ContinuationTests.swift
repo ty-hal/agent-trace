@@ -33,9 +33,9 @@ struct ContinuationTests {
     }
 
     @Test @MainActor
-    func scheduleSearchSelectsThreadIDWhenTwoResultsHaveTheSameTitle() {
+    func scheduleSearchSelectsThreadIDWhenTwoResultsHaveTheSameTitle() throws {
         let popup = NSPopUpButton()
-        let table = NSTableView()
+        let table = MenuViewController.SessionResultsTable(frame: NSRect(x: 0, y: 0, width: 320, height: 140))
         table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Target")))
         let search = NSSearchField(string: "same title")
         let handler = MenuViewController.PopupVisibilityHandler(
@@ -51,7 +51,15 @@ struct ContinuationTests {
         table.delegate = handler
         handler.rebuildResults()
         #expect(handler.rows[0].label != handler.rows[1].label)
-        table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
+        table.pickRow = { [weak handler] row in handler?.pickResult(at: row) }
+        let secondRow = table.rect(ofRow: 1)
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: table.convert(NSPoint(x: secondRow.midX, y: secondRow.midY), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        table.mouseDown(with: click)
         #expect(handler.selectedChoice?.searchKey == "codex:second")
         #expect(search.stringValue.isEmpty)
     }

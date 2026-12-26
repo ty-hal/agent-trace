@@ -518,6 +518,68 @@ final class MenuViewController: NSViewController {
     }
 
     @MainActor
+    final class SessionResultsTable: NSTableView {
+        var pickRow: ((Int) -> Void)?
+        private var hoverTrackingArea: NSTrackingArea?
+        private var hoveredRow = -1
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+            let area = NSTrackingArea(
+                rect: .zero,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
+                owner: self
+            )
+            addTrackingArea(area)
+            hoverTrackingArea = area
+        }
+
+        override func mouseEntered(with event: NSEvent) {
+            updateHover(for: event)
+        }
+
+        override func mouseMoved(with event: NSEvent) {
+            updateHover(for: event)
+        }
+
+        override func mouseExited(with event: NSEvent) {
+            clearHover()
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            let clickedRow = row(at: convert(event.locationInWindow, from: nil))
+            guard clickedRow >= 0 else { return }
+            clearHover()
+            pickRow?(clickedRow)
+        }
+
+        override func reloadData() {
+            clearHover()
+            super.reloadData()
+        }
+
+        func clearHover() {
+            setHoveredRow(-1)
+        }
+
+        private func updateHover(for event: NSEvent) {
+            setHoveredRow(row(at: convert(event.locationInWindow, from: nil)))
+        }
+
+        private func setHoveredRow(_ row: Int) {
+            guard row != hoveredRow else { return }
+            if hoveredRow >= 0 {
+                rowView(atRow: hoveredRow, makeIfNecessary: false)?.backgroundColor = backgroundColor
+            }
+            hoveredRow = row
+            if row >= 0 {
+                rowView(atRow: row, makeIfNecessary: false)?.backgroundColor = .unemphasizedSelectedContentBackgroundColor
+            }
+        }
+    }
+
+    @MainActor
     final class PopupVisibilityHandler: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
         let popup: NSPopUpButton
         let tableView: NSTableView
@@ -601,7 +663,6 @@ final class MenuViewController: NSViewController {
             ))
 
             var seen = Set<String>()
-            tableView.deselectAll(nil)
             rows = newRows.filter { seen.insert($0.key).inserted }
             let counts = Dictionary(grouping: rows, by: \.label).mapValues(\.count)
             for index in rows.indices where counts[rows[index].label, default: 0] > 1 {
@@ -629,8 +690,7 @@ final class MenuViewController: NSViewController {
             return field
         }
 
-        func tableViewSelectionDidChange(_ notification: Notification) {
-            let idx = tableView.selectedRow
+        func pickResult(at idx: Int) {
             guard idx >= 0, idx < rows.count else { return }
             let picked = rows[idx]
             let existing = popup.itemArray.first { item in
@@ -900,7 +960,7 @@ final class MenuViewController: NSViewController {
         }
 
         if targetPopup.indexOfSelectedItem < 0 { targetPopup.selectItem(at: 0) }
-        let tableView = NSTableView()
+        let tableView = SessionResultsTable()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Target"))
         column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
@@ -1172,6 +1232,7 @@ final class MenuViewController: NSViewController {
         targetPopup.action = #selector(PopupVisibilityHandler.selectionChanged)
         tableView.dataSource = handler
         tableView.delegate = handler
+        tableView.pickRow = { [weak handler] row in handler?.pickResult(at: row) }
         alert.accessoryView = container
         handler.updateExtraFields = { [weak handler] in
             var newProject = false
