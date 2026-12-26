@@ -41,16 +41,16 @@ struct ContinuationTests {
         let handler = MenuViewController.PopupVisibilityHandler(
             popup: popup, tableView: table, resultsScroll: NSScrollView(), searchField: search,
             customIDField: NSTextField(), stack: NSStackView(), container: NSView(), alert: NSAlert(),
-            allT3: [], allCodex: [("first", "Same title", ""), ("second", "Same title", "")]
+            allT3: [], allCodex: [("first", "Same title", "", "codex", "Codex"), ("second", "Same title", "", "codex-secondary", "Codex")]
         )
-        let initialChoice = MenuViewController.ResumeTargetChoice(.codexSession(id: "first", title: "Same title"))
+        let initialChoice = MenuViewController.ResumeTargetChoice(.codexSession(id: "first", title: "Same title", accountID: "codex"))
         initialChoice.add(to: popup, title: "Codex: Same title", at: 0)
         popup.selectItem(at: 0)
         table.dataSource = handler
         table.delegate = handler
         handler.rebuildResults()
         #expect(handler.rows[0].label != handler.rows[1].label)
-        table.pickRow = { [weak handler] row in handler?.pickResult(at: row) }
+        table.pickKey = { [weak handler] key in handler?.pickResult(key: key) }
         let secondRow = table.rect(ofRow: 1)
         let click = try #require(NSEvent.mouseEvent(
             with: .leftMouseDown,
@@ -59,8 +59,24 @@ struct ContinuationTests {
             eventNumber: 0, clickCount: 1, pressure: 1
         ))
         table.mouseDown(with: click)
-        #expect(handler.selectedChoice?.searchKey == "codex:second")
+        #expect(handler.selectedChoice?.searchKey == "codex:codex-secondary:second")
         #expect(search.stringValue.isEmpty)
+
+        popup.addItem(withTitle: "Recent sessions…")
+        popup.select(popup.lastItem)
+        handler.targetChanged()
+        #expect(handler.selectedChoice?.searchKey == "codex:codex-secondary:second")
+        #expect(!handler.resultsScroll.isHidden)
+        let firstRow = table.rect(ofRow: 0)
+        let recentClick = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: table.convert(NSPoint(x: firstRow.midX, y: firstRow.midY), to: nil),
+            modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        table.mouseDown(with: recentClick)
+        #expect(handler.selectedChoice?.searchKey == "codex:codex:first")
+        #expect(handler.resultsScroll.isHidden)
     }
 
     @Test @MainActor

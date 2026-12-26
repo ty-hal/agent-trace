@@ -478,11 +478,11 @@ final class MenuViewController: NSViewController {
 
     final class ResumeTargetChoice: NSObject {
         enum Kind {
-            case t3Thread(AgentSession)
+            case t3Thread(AgentSession, isSecondary: Bool)
             case t3NewThread(T3ProjectRecord)
             case sameThreadAs(UUID, String)
             case t3Webhook
-            case codexSession(id: String, title: String)
+            case codexSession(id: String, title: String, accountID: String)
             case customCodex
             case saved(ContinuationTarget, String)
         }
@@ -491,8 +491,8 @@ final class MenuViewController: NSViewController {
 
         var searchKey: String? {
             switch kind {
-            case let .t3Thread(session): "t3:\(session.id)"
-            case let .codexSession(id, _): "codex:\(id)"
+            case let .t3Thread(session, isSecondary): "t3:\(isSecondary):\(session.id)"
+            case let .codexSession(id, _, accountID): "codex:\(accountID):\(id)"
             case .customCodex: "custom"
             default: nil
             }
@@ -519,65 +519,36 @@ final class MenuViewController: NSViewController {
 
     @MainActor
     final class SessionResultsTable: NSTableView {
-        var pickRow: ((Int) -> Void)?
-        private var hoverTrackingArea: NSTrackingArea?
-        private var hoveredRow = -1
-
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
-            let area = NSTrackingArea(
-                rect: .zero,
-                options: [.mouseEnteredAndExited, .mouseMoved, .activeInActiveApp, .inVisibleRect],
-                owner: self
-            )
-            addTrackingArea(area)
-            hoverTrackingArea = area
+        final class Cell: NSTextField {
+            var key = ""
         }
 
-        override func mouseEntered(with event: NSEvent) {
-            updateHover(for: event)
+        var pickKey: ((String) -> Void)?
+
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            addCursorRect(visibleRect, cursor: .pointingHand)
         }
 
-        override func mouseMoved(with event: NSEvent) {
-            updateHover(for: event)
-        }
-
-        override func mouseExited(with event: NSEvent) {
-            clearHover()
+        override func keyDown(with event: NSEvent) {
+            if event.keyCode == 36 || event.keyCode == 76, selectedRow >= 0 {
+                pick(selectedRow)
+            } else {
+                super.keyDown(with: event)
+            }
         }
 
         override func mouseDown(with event: NSEvent) {
-            let clickedRow = row(at: convert(event.locationInWindow, from: nil))
-            guard clickedRow >= 0 else { return }
-            clearHover()
-            pickRow?(clickedRow)
+            pick(row(at: convert(event.locationInWindow, from: nil)))
         }
 
-        override func reloadData() {
-            clearHover()
-            super.reloadData()
-        }
-
-        func clearHover() {
-            setHoveredRow(-1)
-        }
-
-        private func updateHover(for event: NSEvent) {
-            setHoveredRow(row(at: convert(event.locationInWindow, from: nil)))
-        }
-
-        private func setHoveredRow(_ row: Int) {
-            guard row != hoveredRow else { return }
-            if hoveredRow >= 0 {
-                rowView(atRow: hoveredRow, makeIfNecessary: false)?.backgroundColor = backgroundColor
-            }
-            hoveredRow = row
-            if row >= 0 {
-                rowView(atRow: row, makeIfNecessary: false)?.backgroundColor = .unemphasizedSelectedContentBackgroundColor
-            }
+        private func pick(_ index: Int) {
+            guard index >= 0, let cell = view(atColumn: 0, row: index, makeIfNecessary: true) as? Cell else { return }
+            pickKey?(cell.key)
         }
     }
+
+    typealias CodexSessionEntry = (id: String, title: String, updatedRaw: String, accountID: String, accountName: String)
 
     @MainActor
     final class PopupVisibilityHandler: NSObject, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
@@ -589,10 +560,11 @@ final class MenuViewController: NSViewController {
         let stack: NSStackView
         let container: NSView
         let alert: NSAlert
-        let allT3: [AgentSession]
-        let allCodex: [(id: String, title: String, updatedRaw: String)]
-
-        private(set) var rows: [(key: String, label: String, choice: ResumeTargetChoice)] = []
+        typealias Result = (key: String, label: String, choice: ResumeTargetChoice)
+        private let t3: [(text: String, result: Result)]
+        private let codex: [(text: String, result: Result)]
+        private var previousItem: NSMenuItem?
+        private(set) var rows: [Result] = []
 
         var selectedChoice: ResumeTargetChoice? {
             return popup.selectedItem?.representedObject as? ResumeTargetChoice
@@ -607,8 +579,8 @@ final class MenuViewController: NSViewController {
             stack: NSStackView,
             container: NSView,
             alert: NSAlert,
-            allT3: [AgentSession],
-            allCodex: [(id: String, title: String, updatedRaw: String)]
+            allT3: [(session: AgentSession, isSecondary: Bool)],
+            allCodex: [CodexSessionEntry]
         ) {
             self.popup = popup
             self.tableView = tableView
@@ -618,42 +590,32 @@ final class MenuViewController: NSViewController {
             self.stack = stack
             self.container = container
             self.alert = alert
-            self.allT3 = allT3
-            self.allCodex = allCodex
+            previousItem = popup.selectedItem
+            t3 = allT3.map { session, isSecondary in
+                let source = isSecondary ? "Secondary T3" : "T3"
+                let choice = ResumeTargetChoice(.t3Thread(session, isSecondary: isSecondary))
+                return ("\(session.title) \(session.projectName) \(session.id)".lowercased(),
+                        ("t3:\(isSecondary):\(session.id)", "\(source): \(session.title) (\(session.projectName))", choice))
+            }
+            codex = allCodex.map { session in
+                let choice = ResumeTargetChoice(.codexSession(id: session.id, title: session.title, accountID: session.accountID))
+                return ("\(session.title) \(session.id)".lowercased(),
+                        ("codex:\(session.accountID):\(session.id)", "\(session.accountName): \(session.title)", choice))
+            }
         }
 
         func rebuildResults() {
-            let trimmed = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.count < 2 {
-                setResultsVisible(false)
-                return
-            }
-
-            let query = trimmed.lowercased()
-            let tokens = query.split(whereSeparator: \.isWhitespace).map(String.init)
-            func matches(_ fields: [String]) -> Bool {
-                guard !tokens.isEmpty else { return true }
-                let haystack = fields.joined(separator: " ").lowercased()
-                return tokens.allSatisfy { haystack.contains($0) }
-            }
-
-            var newRows: [(key: String, label: String, choice: ResumeTargetChoice)] = []
-            let filteredT3 = allT3.filter { matches([$0.title, $0.projectName, $0.id]) }
-            for session in filteredT3.prefix(100) {
-                newRows.append((
-                    key: "t3:\(session.id)",
-                    label: "\(session.providerID == CodexAccountSelection.secondaryID ? "Secondary T3" : "T3"): \(session.title) (\(session.projectName))",
-                    choice: ResumeTargetChoice(.t3Thread(session))
-                ))
-            }
-
-            let filteredCodex = allCodex.filter { matches([$0.title, $0.id]) }
-            for session in filteredCodex.prefix(100) {
-                newRows.append((
-                    key: "codex:\(session.id)",
-                    label: "Codex: \(session.title)",
-                    choice: ResumeTargetChoice(.codexSession(id: session.id, title: session.title))
-                ))
+            let query = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tokens = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+            let limit = tokens.isEmpty ? 50 : 100
+            var newRows: [Result] = []
+            for source in [t3, codex] {
+                var count = 0
+                for entry in source where tokens.allSatisfy({ entry.text.contains($0) }) {
+                    newRows.append(entry.result)
+                    count += 1
+                    if count == limit { break }
+                }
             }
 
             newRows.append((
@@ -666,17 +628,16 @@ final class MenuViewController: NSViewController {
             rows = newRows.filter { seen.insert($0.key).inserted }
             let counts = Dictionary(grouping: rows, by: \.label).mapValues(\.count)
             for index in rows.indices where counts[rows[index].label, default: 0] > 1 {
-                let id = rows[index].key.split(separator: ":", maxSplits: 1).last ?? ""
-                rows[index].label += " · " + id.prefix(8)
+                let id = rows[index].key.split(separator: ":").last ?? ""
+                rows[index].label = String(id.suffix(8)) + " · " + rows[index].label
             }
+            tableView.deselectAll(nil)
             tableView.reloadData()
-            setResultsVisible(!rows.isEmpty)
-        }
-
-        private func setResultsVisible(_ visible: Bool) {
-            guard resultsScroll.isHidden == visible else { return }
-            resultsScroll.isHidden = !visible
-            resizeAlert()
+            if resultsScroll.isHidden {
+                resultsScroll.isHidden = false
+                resizeAlert()
+            }
+            tableView.scrollRowToVisible(0)
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int {
@@ -685,25 +646,27 @@ final class MenuViewController: NSViewController {
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let identifier = NSUserInterfaceItemIdentifier("ResumeTargetCell")
-            let field = (tableView.makeView(withIdentifier: identifier, owner: self) as? NSTextField) ?? {
-                let tf = NSTextField(labelWithString: "")
+            let field = (tableView.makeView(withIdentifier: identifier, owner: self) as? SessionResultsTable.Cell) ?? {
+                let tf = SessionResultsTable.Cell(labelWithString: "")
                 tf.identifier = identifier
                 tf.font = .systemFont(ofSize: 12)
                 tf.lineBreakMode = .byTruncatingTail
                 return tf
             }()
+            field.key = rows[row].key
+            field.toolTip = rows[row].label + " · " + rows[row].key
             field.stringValue = rows[row].label
             return field
         }
 
-        func pickResult(at idx: Int) {
-            guard idx >= 0, idx < rows.count else { return }
-            let picked = rows[idx]
+        func pickResult(key: String) {
+            guard let picked = rows.first(where: { $0.key == key }) else { return }
             let existing = popup.itemArray.first { item in
                 (item.representedObject as? ResumeTargetChoice)?.searchKey == picked.key
             }
             guard let item = existing ?? picked.choice.add(to: popup, title: picked.label, at: 0) else { return }
-            popup.selectItem(at: popup.index(of: item))
+            popup.select(item)
+            didChooseTarget?(picked.choice)
             searchField.abortEditing()
             searchField.stringValue = ""
             resultsScroll.isHidden = true
@@ -714,9 +677,26 @@ final class MenuViewController: NSViewController {
             rebuildResults()
         }
 
+        var didChooseTarget: ((ResumeTargetChoice) -> Void)?
         var updateExtraFields: (() -> Void)?
 
+        @objc func targetChanged() {
+            // The recent sessions menu item opens the list without changing the destination.
+            guard let choice = selectedChoice else {
+                popup.select(previousItem)
+                searchField.stringValue = ""
+                rebuildResults()
+                searchField.window?.makeFirstResponder(searchField)
+                return
+            }
+            didChooseTarget?(choice)
+            searchField.stringValue = ""
+            resultsScroll.isHidden = true
+            selectionChanged()
+        }
+
         @objc func selectionChanged() {
+            previousItem = popup.selectedItem
             let isCustom: Bool
             if let choice = selectedChoice {
                 switch choice.kind {
@@ -878,7 +858,7 @@ final class MenuViewController: NSViewController {
 
     func presentScheduleResumeDialog(
         for provider: any UsageProvider, resetAt: Date, editing item: ScheduledContinuation? = nil,
-        preview: (project: T3ProjectRecord, render: (NSView) throws -> Void)? = nil
+        preview: (project: T3ProjectRecord, sessions: [CodexSessionEntry], render: (NSView) throws -> Void)? = nil
     ) async throws {
         let alert = NSAlert()
         alert.messageText = item == nil ? "Schedule Message" : "Edit Scheduled Message"
@@ -909,13 +889,17 @@ final class MenuViewController: NSViewController {
                                                    recentWindow: historySource.recentWindow, isSecondary: true)
         let primaryThreads = preview == nil ? (try? await historySource.fetchSessions()) ?? [] : []
         let secondaryThreads = preview == nil && hasCodexOptions ? (try? await secondaryHistory.fetchSessions()) ?? [] : []
-        let recentT3 = (primaryThreads + secondaryThreads).sorted {
-            ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast)
+        let recentT3 = (primaryThreads.map { (session: $0, isSecondary: false) }
+            + secondaryThreads.map { (session: $0, isSecondary: true) }).sorted {
+            ($0.session.updatedAt ?? .distantPast) > ($1.session.updatedAt ?? .distantPast)
         }
-        let recentCodex = preview == nil ? accounts.compactMap { $0 as? CodexProvider }.flatMap {
-            Self.loadRecentCodexSessions(from: ($0.homeDirectory ?? CodexAuth.homeURL())
-                .appendingPathComponent("session_index.jsonl").path)
-        } : []
+        let recentCodex: [CodexSessionEntry] = preview?.sessions ?? accounts.compactMap { $0 as? CodexProvider }
+            .flatMap { account in
+                Self.loadRecentCodexSessions(from: (account.homeDirectory ?? CodexAuth.homeURL())
+                    .appendingPathComponent("session_index.jsonl").path).map {
+                        ($0.id, $0.title, $0.updatedRaw, account.id, account.displayName)
+                    }
+            }.sorted { $0.updatedRaw > $1.updatedRaw }
         let projects = preview.map { [$0.project] } ?? (T3CodeSessionSource.fetchProjects()
             + (hasCodexOptions ? T3CodeSessionSource.fetchSecondaryProjects() : []))
         let existingPending = preview == nil ? ContinuationStore.shared.pendingItems.filter { $0.id != item?.id } : []
@@ -944,14 +928,9 @@ final class MenuViewController: NSViewController {
             targetPopup.addItem(withTitle: "Same thread as: \(queuedTitle(pending))")
             targetPopup.lastItem?.representedObject = ResumeTargetChoice(.sameThreadAs(pending.id, pending.sessionTitle))
         }
-        for session in recentT3.prefix(50) {
-            let label = secondaryThreads.contains(where: { $0.id == session.id }) ? "Secondary T3" : "T3"
-            ResumeTargetChoice(.t3Thread(session)).add(to: targetPopup,
-                title: "\(label): \(session.title) (\(session.projectName))", at: targetPopup.numberOfItems)
-        }
-        for session in recentCodex.prefix(50) {
-            ResumeTargetChoice(.codexSession(id: session.id, title: session.title)).add(to: targetPopup,
-                title: "Codex: \(session.title)", at: targetPopup.numberOfItems)
+        if !recentT3.isEmpty || !recentCodex.isEmpty {
+            targetPopup.insertItem(withTitle: "Recent sessions…", at: 0)
+            if targetPopup.numberOfItems > 1 { targetPopup.selectItem(at: 1) }
         }
         targetPopup.addItem(withTitle: "T3 Code Webhook URL…")
         targetPopup.lastItem?.representedObject = ResumeTargetChoice(.t3Webhook)
@@ -971,7 +950,16 @@ final class MenuViewController: NSViewController {
             }
         }
 
-        if targetPopup.indexOfSelectedItem < 0 { targetPopup.selectItem(at: 0) }
+        if targetPopup.selectedItem?.representedObject == nil {
+            if let (session, isSecondary) = recentT3.first {
+                let source = isSecondary ? "Secondary T3" : "T3"
+                targetPopup.select(ResumeTargetChoice(.t3Thread(session, isSecondary: isSecondary)).add(to: targetPopup,
+                    title: "\(source): \(session.title) (\(session.projectName))", at: 1))
+            } else if let session = recentCodex.first {
+                targetPopup.select(ResumeTargetChoice(.codexSession(id: session.id, title: session.title, accountID: session.accountID))
+                    .add(to: targetPopup, title: "\(session.accountName): \(session.title)", at: 1))
+            }
+        }
         let tableView = SessionResultsTable()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Target"))
         column.resizingMask = .autoresizingMask
@@ -987,16 +975,6 @@ final class MenuViewController: NSViewController {
         resultsScroll.hasVerticalScroller = true
         resultsScroll.autohidesScrollers = true
         resultsScroll.borderType = .bezelBorder
-        resultsScroll.wantsLayer = true
-        resultsScroll.layer?.cornerRadius = 6
-        resultsScroll.layer?.masksToBounds = true
-        resultsScroll.shadow = {
-            let s = NSShadow()
-            s.shadowBlurRadius = 10
-            s.shadowOffset = NSSize(width: 0, height: -3)
-            s.shadowColor = NSColor.black.withAlphaComponent(0.35)
-            return s
-        }()
         resultsScroll.translatesAutoresizingMaskIntoConstraints = false
         resultsScroll.isHidden = true
 
@@ -1239,11 +1217,25 @@ final class MenuViewController: NSViewController {
         )
         searchField.delegate = handler
         targetPopup.target = handler
-        targetPopup.action = #selector(PopupVisibilityHandler.selectionChanged)
+        targetPopup.action = #selector(PopupVisibilityHandler.targetChanged)
         tableView.dataSource = handler
         tableView.delegate = handler
-        tableView.pickRow = { [weak handler] row in handler?.pickResult(at: row) }
+        tableView.pickKey = { [weak handler] key in handler?.pickResult(key: key) }
         alert.accessoryView = container
+        handler.didChooseTarget = { choice in
+            let accountID: String?
+            switch choice.kind {
+            case let .codexSession(_, _, id): accountID = id
+            case let .t3Thread(session, isSecondary):
+                accountID = isSecondary ? CodexAccountSelection.secondaryID
+                    : CodexAccountSelection.accountID(forInstance: session.providerID)
+            default: accountID = nil
+            }
+            if let accountID, let index = accounts.firstIndex(where: { $0.id == accountID }) {
+                accountPopup.selectItem(at: index)
+            }
+        }
+        if item == nil, let choice = handler.selectedChoice { handler.didChooseTarget?(choice) }
         handler.updateExtraFields = { [weak handler] in
             var newProject = false
             if case .t3NewThread? = handler?.selectedChoice?.kind { newProject = true }
@@ -1254,10 +1246,10 @@ final class MenuViewController: NSViewController {
         batchCheckbox.target = handler
         batchCheckbox.action = #selector(PopupVisibilityHandler.selectionChanged)
         triggerHandler.resize = { [weak handler] in handler?.selectionChanged() }
-        handler.rebuildResults()
         if let preview {
             batchCheckbox.state = item == nil ? .on : .off
             triggerHandler.triggerChanged()
+            if !preview.sessions.isEmpty { handler.rebuildResults() }
             try preview.render(container)
             return
         }
@@ -1316,12 +1308,15 @@ final class MenuViewController: NSViewController {
                                        "New thread (\(project.title))")
                 case let .sameThreadAs(parentID, parentTitle):
                     (target, title) = (.sameThreadAs(parentItemID: parentID), "Same thread: \(parentTitle)")
-                case let .t3Thread(session):
-                    guard secondaryThreads.contains(where: { $0.id == session.id }) == secondary else {
+                case let .t3Thread(session, isSecondary):
+                    guard isSecondary == secondary else {
                         throw ScheduleFormError("Choose a thread in the selected account’s T3 environment.")
                     }
                     (target, title) = (.t3Thread(id: session.id), session.title)
-                case let .codexSession(id, name):
+                case let .codexSession(id, name, sessionAccountID):
+                    guard sessionAccountID == accountID else {
+                        throw ScheduleFormError("Select the account used by this session.")
+                    }
                     (target, title) = (.codexSession(id: id), name)
                 case .t3Webhook:
                     guard let url = URL(string: custom), ["http", "https"].contains(url.scheme?.lowercased()),
@@ -1330,11 +1325,20 @@ final class MenuViewController: NSViewController {
                 case .customCodex:
                     guard hasCodexOptions else { throw ScheduleFormError("Choose a Codex account to schedule a Codex CLI session.") }
                     guard !custom.isEmpty else { throw ScheduleFormError("Enter a Codex session ID or name.") }
-                    (target, title) = (.codexSession(id: custom), recentCodex.first { $0.id == custom }?.title
+                    if let item, item.target == .codexSession(id: custom), item.providerID != accountID {
+                        throw ScheduleFormError("Select the original account or pick a session in the new account.")
+                    }
+                    (target, title) = (.codexSession(id: custom), recentCodex.first { $0.id == custom && $0.accountID == accountID }?.title
                                        ?? (item?.target == .codexSession(id: custom) ? item?.sessionTitle : nil) ?? custom)
                 }
 
-                if case .t3Thread = target, let session = recentT3.first(where: { $0.id == target.sessionID }) {
+                let selectedThread: AgentSession?
+                if case let .t3Thread(session, _) = choice.kind {
+                    selectedThread = session
+                } else {
+                    selectedThread = recentT3.first { $0.isSecondary == secondary && $0.session.id == target.sessionID }?.session
+                }
+                if case .t3Thread = target, let session = selectedThread {
                     let threadAccount = CodexAccountSelection.accountID(forInstance: session.providerID)
                     if threadAccount != nil || CodexAccountSelection.home(for: accountID) != nil,
                        threadAccount != accountID {
