@@ -43,10 +43,9 @@ struct ContinuationTests {
             customIDField: NSTextField(), stack: NSStackView(), container: NSView(), alert: NSAlert(),
             allT3: [], allCodex: [("first", "Same title", ""), ("second", "Same title", "")]
         )
-        for id in ["first", "second"] {
-            let choice = MenuViewController.ResumeTargetChoice(.codexSession(id: id, title: "Same title"))
-            _ = choice.add(to: popup, title: "Codex: Same title", at: popup.numberOfItems)
-        }
+        let initialChoice = MenuViewController.ResumeTargetChoice(.codexSession(id: "first", title: "Same title"))
+        initialChoice.add(to: popup, title: "Codex: Same title", at: 0)
+        popup.selectItem(at: 0)
         table.dataSource = handler
         table.delegate = handler
         handler.rebuildResults()

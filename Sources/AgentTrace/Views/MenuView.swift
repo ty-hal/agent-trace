@@ -625,7 +625,7 @@ final class MenuViewController: NSViewController {
         func rebuildResults() {
             let trimmed = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.count < 2 {
-                resultsScroll.isHidden = true
+                setResultsVisible(false)
                 return
             }
 
@@ -670,7 +670,13 @@ final class MenuViewController: NSViewController {
                 rows[index].label += " · " + id.prefix(8)
             }
             tableView.reloadData()
-            resultsScroll.isHidden = rows.isEmpty
+            setResultsVisible(!rows.isEmpty)
+        }
+
+        private func setResultsVisible(_ visible: Bool) {
+            guard resultsScroll.isHidden == visible else { return }
+            resultsScroll.isHidden = !visible
+            resizeAlert()
         }
 
         func numberOfRows(in tableView: NSTableView) -> Int {
@@ -696,7 +702,9 @@ final class MenuViewController: NSViewController {
             let existing = popup.itemArray.first { item in
                 (item.representedObject as? ResumeTargetChoice)?.searchKey == picked.key
             }
-            popup.select(existing ?? picked.choice.add(to: popup, title: picked.label, at: 0))
+            guard let item = existing ?? picked.choice.add(to: popup, title: picked.label, at: 0) else { return }
+            popup.selectItem(at: popup.index(of: item))
+            searchField.abortEditing()
             searchField.stringValue = ""
             resultsScroll.isHidden = true
             selectionChanged()
@@ -726,6 +734,10 @@ final class MenuViewController: NSViewController {
             }
             customIDField.isHidden = !isCustom
             updateExtraFields?()
+            resizeAlert()
+        }
+
+        private func resizeAlert() {
             container.layoutSubtreeIfNeeded()
             container.frame = NSRect(x: 0, y: 0, width: 320, height: stack.fittingSize.height)
             alert.layout()
@@ -1170,6 +1182,7 @@ final class MenuViewController: NSViewController {
         stack.addArrangedSubview(NSTextField(labelWithString: "Target thread / session"))
         stack.addArrangedSubview(targetPopup)
         stack.addArrangedSubview(searchField)
+        stack.addArrangedSubview(resultsScroll)
         stack.addArrangedSubview(customIDField)
         stack.addArrangedSubview(NSTextField(labelWithString: "When to send"))
         stack.addArrangedSubview(triggerPopup)
@@ -1195,7 +1208,6 @@ final class MenuViewController: NSViewController {
         stack.addArrangedSubview(repeatCheckbox)
 
         container.addSubview(stack)
-        container.addSubview(resultsScroll)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: container.topAnchor),
             stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
@@ -1210,9 +1222,7 @@ final class MenuViewController: NSViewController {
             modelPopup.widthAnchor.constraint(equalTo: stack.widthAnchor),
             thinkingPopup.widthAnchor.constraint(equalTo: stack.widthAnchor),
             promptScroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            resultsScroll.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 4),
-            resultsScroll.leadingAnchor.constraint(equalTo: searchField.leadingAnchor),
-            resultsScroll.trailingAnchor.constraint(equalTo: searchField.trailingAnchor),
+            resultsScroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
             resultsScroll.heightAnchor.constraint(equalToConstant: 140),
         ])
         let handler = PopupVisibilityHandler(
