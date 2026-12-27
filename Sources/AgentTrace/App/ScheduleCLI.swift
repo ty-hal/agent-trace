@@ -19,6 +19,7 @@ enum ScheduleCLI {
         var thinkingLevel: String?
         var triggerType: String // "atTime" | "onQuotaReset" | "afterItem"
         var at: String? // ISO8601
+        var repeatOnReset: Bool?
         var waitForQuota: Bool?
         var bufferSeconds: TimeInterval?
         var afterItem: String? // UUID or "$alias"
@@ -278,6 +279,7 @@ enum ScheduleCLI {
                 prompt: spec.prompt,
                 model: spec.model,
                 thinkingLevel: spec.thinkingLevel,
+                repeatOnReset: spec.repeatOnReset ?? false,
                 scheduledFor: scheduledDate,
                 bufferSeconds: spec.bufferSeconds ?? ScheduledContinuation.defaultBufferSeconds,
                 trigger: trigger,

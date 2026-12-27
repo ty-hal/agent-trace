@@ -154,7 +154,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         return lookup(dbPath: dbPath, sql: sql, id: threadID)
     }
 
-    static func sharedRunSettled(dbPath: String, runID: String) -> Bool {
+    static func scheduledRunOutcome(dbPath: String, runID: String) -> String? {
         let sql = """
         SELECT r.status
         FROM orchestration_v2_projection_runs r
@@ -166,8 +166,18 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
                 OR s.completion_delivery_state IN ('pending', 'claimed'))
           )
         """
-        guard let status = lookup(dbPath: dbPath, sql: sql, id: runID) else { return false }
-        return ["completed", "failed", "interrupted", "cancelled"].contains(status)
+        guard let status = lookup(dbPath: dbPath, sql: sql, id: runID),
+              ["completed", "failed", "interrupted", "cancelled"].contains(status) else { return nil }
+        let quotaSQL = """
+        SELECT json_extract(payload_json, '$.failure.class')
+        FROM orchestration_v2_projection_turn_items
+        WHERE run_id = ? AND type = 'error'
+        ORDER BY ordinal DESC LIMIT 1
+        """
+        if status == "failed", lookup(dbPath: dbPath, sql: quotaSQL, id: runID) == "usage_limit" {
+            return "usage_limit"
+        }
+        return status
     }
 
     private static func lookup(dbPath: String, sql: String, id: String) -> String? {

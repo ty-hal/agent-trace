@@ -33,6 +33,80 @@ struct ContinuationTests {
             .appendingPathComponent("continuations.json")
     }
 
+    @Test
+    func startsMissingSecondaryRuntimeAndReusesItWhenReady() async throws {
+        let directory = tempStorageURL().deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let cli = directory.appendingPathComponent("t3")
+        let script = directory.appendingPathComponent("serve.sh")
+        try """
+        #!/bin/sh
+        [ "$1 $2 $3" = "mcp url --base-dir" ] || exit 2
+        [ -f "$0.ready" ] && exit 0
+        printf 'No running T3 Code server uses %s. Start T3 Code, then retry.\n' "$4" >&2
+        exit 1
+        """.write(to: cli, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        try """
+        [ "$1" = serve ] || exit 2
+        printf 'started\n' >> "$AGENT_TRACE_T3_CLI.ready"
+        """.write(to: script, atomically: true, encoding: .utf8)
+
+        for _ in 0..<2 {
+            try await DefaultContinuationRunner.ensureSecondaryRuntime(
+                executable: cli.path, home: directory.path, script: script, verifyIdentity: {}
+            )
+        }
+        #expect(try String(contentsOf: cli.appendingPathExtension("ready"), encoding: .utf8) == "started\n")
+    }
+
+    @Test @MainActor
+    func repeatingSchedulesOnlyRearmForConfirmedUsageLimits() async throws {
+        let storage = tempStorageURL()
+        let root = storage.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let db = root.appendingPathComponent("statev2.sqlite").path
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        process.arguments = [db, """
+        CREATE TABLE orchestration_v2_projection_runs(run_id, status, thread_id);
+        CREATE TABLE orchestration_v2_projection_subagents(thread_id, status, completion_delivery_state);
+        CREATE TABLE orchestration_v2_projection_turn_items(run_id, type, ordinal, payload_json);
+        INSERT INTO orchestration_v2_projection_runs VALUES
+          ('success','completed','a'),('quota','failed','b'),
+          ('other','failed','c'),('running','running','d');
+        INSERT INTO orchestration_v2_projection_turn_items VALUES
+          ('success','error',1,'{"failure":{"class":"usage_limit"}}'),
+          ('quota','error',1,'{"failure":{"class":"usage_limit"}}'),
+          ('other','error',1,'{"failure":{"class":"usage_limit"}}'),
+          ('other','error',2,'{"failure":{"class":"provider_error"}}');
+        """]
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+
+        let now = Date()
+        let jobs = ["success", "quota", "other", "running"].map { runID in
+            var item = ScheduledContinuation(providerID: "codex", target: .t3Thread(id: runID),
+                sessionTitle: runID, repeatOnReset: true, sentCount: 1)
+            item.checkoutRunID = runID
+            return item
+        }
+        ContinuationStore.save(jobs, to: storage)
+        let runner = MockRunner()
+        let store = ContinuationStore(storageURL: storage, runner: runner, checkoutDatabase: { _ in db })
+        await store.evaluateDue(now: now)
+        #expect(store.items[0].status == .sent)
+        #expect(store.items[1].status == .pending)
+        #expect(store.items[1].quotaRetryConfirmed == true)
+        #expect(store.items[1].scheduledFor > now)
+        #expect(store.items[2].status == .failed("T3 run ended with status: failed."))
+        #expect(store.items[3].checkoutRunID == "running")
+        #expect(await runner.sentIDs().isEmpty)
+    }
+
     @Test @MainActor
     func sharedCheckoutWaitsForExactRunAndPausesAfterBranchChange() async throws {
         let storage = tempStorageURL()

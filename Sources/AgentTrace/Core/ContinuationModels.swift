@@ -95,6 +95,7 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
     var sharedCheckout: SharedCheckout? = nil
     var holdsCheckout: Bool? = nil
     var checkoutRunID: String? = nil
+    var quotaRetryConfirmed: Bool? = nil
     var checkoutIssue: String? = nil
     let target: ContinuationTarget
     let sessionTitle: String
@@ -164,7 +165,7 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case sharedCheckout, holdsCheckout, checkoutRunID, checkoutIssue
+        case sharedCheckout, holdsCheckout, checkoutRunID, checkoutIssue, quotaRetryConfirmed
         case id, providerID, codexIdentity, t3EnvironmentID, target, sessionTitle, prompt, model, thinkingLevel
         case repeatOnReset, scheduledFor, bufferSeconds, trigger
         case cancelOnParentFailure, isPaused, resolvedThreadID, dispatchedAt
@@ -222,6 +223,7 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
         sharedCheckout = try c.decodeIfPresent(SharedCheckout.self, forKey: .sharedCheckout)
         holdsCheckout = try c.decodeIfPresent(Bool.self, forKey: .holdsCheckout)
         checkoutRunID = try c.decodeIfPresent(String.self, forKey: .checkoutRunID)
+        quotaRetryConfirmed = try c.decodeIfPresent(Bool.self, forKey: .quotaRetryConfirmed)
         checkoutIssue = try c.decodeIfPresent(String.self, forKey: .checkoutIssue)
     }
 
@@ -256,7 +258,7 @@ enum ContinuationPolicy {
         allItems: [ScheduledContinuation] = [],
         sessions: [AgentSession] = []
     ) -> Bool {
-        guard item.status == .pending, !item.isPaused else { return false }
+        guard item.status == .pending, !item.isPaused, item.checkoutRunID == nil else { return false }
 
         switch item.trigger {
         case let .onQuotaReset(resetsAt, bufferSeconds):
@@ -315,7 +317,12 @@ enum ContinuationPolicy {
 }
 
 protocol ContinuationRunner: Sendable {
+    func prepare(_ continuation: ScheduledContinuation) async throws
     func send(_ continuation: ScheduledContinuation) async throws -> ContinuationDispatchResult
+}
+
+extension ContinuationRunner {
+    func prepare(_ continuation: ScheduledContinuation) async throws {}
 }
 
 enum ContinuationRunnerError: LocalizedError {
@@ -370,6 +377,59 @@ struct DefaultContinuationRunner: ContinuationRunner {
 
     var secondaryT3Binding: @Sendable (String, ContinuationTarget) throws -> (id: String, identity: String)? = {
         try CodexAccountSelection.secondaryT3Binding(for: $0, target: $1)
+    }
+
+    func prepare(_ continuation: ScheduledContinuation) async throws {
+        guard continuation.providerID == CodexAccountSelection.secondaryID else { return }
+        switch continuation.target {
+        case .t3Thread, .t3NewThread: break
+        default: return
+        }
+        guard let executable = t3Executable() else {
+            throw ContinuationRunnerError.executableNotFound("t3")
+        }
+        let script = Bundle.main.url(forResource: "t3-secondary", withExtension: "sh")
+            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("Scripts/t3-secondary.sh")
+        try await Self.ensureSecondaryRuntime(
+            executable: executable, home: CodexAccountSelection.secondaryT3Home.path, script: script
+        ) {
+            _ = try CodexAccountSelection.secondaryT3Identity()
+        }
+    }
+
+    static func ensureSecondaryRuntime(
+        executable: String, home: String, script: URL, verifyIdentity: () throws -> Void
+    ) async throws {
+        let arguments = ["mcp", "url", "--base-dir", home]
+        do {
+            _ = try await Self.runProcess(executablePath: executable, arguments: arguments, name: "t3")
+            return
+        } catch ContinuationRunnerError.commandFailed(_, _, let stderr)
+            where stderr.contains("No running T3 Code server uses \(home)") {
+            try verifyIdentity()
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = [script.path, "serve"]
+        process.environment = ProcessInfo.processInfo.environment.merging(["AGENT_TRACE_T3_CLI": executable]) { _, new in new }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        for _ in 0..<20 {
+            try await Task.sleep(for: .milliseconds(500))
+            do {
+                _ = try await Self.runProcess(executablePath: executable, arguments: arguments, name: "t3")
+                return
+            } catch ContinuationRunnerError.commandFailed(_, _, let stderr)
+                where stderr.contains("No running T3 Code server uses \(home)") {
+                if !process.isRunning { break }
+            }
+        }
+        throw ContinuationRunnerError.codexRouting("Could not start the secondary T3 runtime. Check Scripts/t3-secondary.sh serve.")
     }
 
     func send(_ continuation: ScheduledContinuation) async throws -> ContinuationDispatchResult {
@@ -546,7 +606,7 @@ struct DefaultContinuationRunner: ContinuationRunner {
         let message = continuation.prompt
         // Pick one transport before sending to avoid duplicating a turn on ambiguous failures.
         let token = t3Token()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if continuation.sharedCheckout != nil {
+        if continuation.sharedCheckout != nil || continuation.repeatOnReset {
             let response = try await Self.runProcess(executablePath: executable,
                 arguments: ["thread", "send", threadID, "-", "--json"] + route, name: "t3", input: message)
             return (try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any])?["runId"] as? String

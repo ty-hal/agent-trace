@@ -1072,7 +1072,7 @@ final class MenuViewController: NSViewController {
         batchControls.spacing = 6
         batchControls.isHidden = true
 
-        let repeatCheckbox = PointerButton(checkboxWithTitle: "Repeat on each usage reset until cancelled", target: nil, action: nil)
+        let repeatCheckbox = PointerButton(checkboxWithTitle: "Retry on reset if the run hits its usage limit", target: nil, action: nil)
         repeatCheckbox.state = item?.repeatOnReset == true ? .on : .off
         repeatCheckbox.translatesAutoresizingMaskIntoConstraints = false
 

@@ -18,6 +18,7 @@ final class ContinuationStore {
     private var observers: [NSObjectProtocol] = []
     private var distributedObserver: NSObjectProtocol?
     private var isEvaluating = false
+    private var isDispatching = false
 
     private let pollInterval: TimeInterval = 30
 
@@ -261,13 +262,8 @@ final class ContinuationStore {
     }
 
     func runNow(id: UUID, now: Date = Date()) async {
-        guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { return }
-        await dispatchItem(at: index, now: now, usageProvider: { [weak self] providerID in
-            guard let store = self?.usageStore,
-                  let provider = store.providers.first(where: { $0.id == providerID })
-            else { return nil }
-            return store.state(for: provider).displayedUsage
-        })
+        guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending && $0.checkoutRunID == nil }) else { return }
+        await dispatchItem(at: index, now: now)
         rescheduleTimer()
     }
 
@@ -280,26 +276,47 @@ final class ContinuationStore {
         isEvaluating = true
         defer { isEvaluating = false }
 
-        var released = false
-        for index in items.indices where items[index].holdsCheckout == true {
-            let item = items[index]
-            guard let checkout = item.sharedCheckout, let runID = item.checkoutRunID else { continue }
-            let db = checkoutDatabase(item.providerID)
-            guard T3CodeSessionSource.loadEnvironmentID(forDatabasePath: db) == checkout.environmentID,
-                  T3CodeSessionSource.sharedRunSettled(dbPath: db, runID: runID) else { continue }
-            items[index].holdsCheckout = nil
-            items[index].checkoutRunID = nil
-            released = true
-        }
-        if released { persistAndNotify() }
-        propagateParentFailures(now: now)
-
         let resolveUsage: (String) -> ProviderUsage? = usageProvider ?? { [weak self] providerID in
             guard let store = self?.usageStore,
                   let provider = store.providers.first(where: { $0.id == providerID })
             else { return nil }
             return store.state(for: provider).displayedUsage
         }
+        var settled = false
+        for index in items.indices {
+            let item = items[index]
+            if let runID = item.checkoutRunID {
+                let db = checkoutDatabase(item.providerID)
+                let environmentID = item.sharedCheckout?.environmentID ?? item.t3EnvironmentID
+                guard environmentID == nil || T3CodeSessionSource.loadEnvironmentID(forDatabasePath: db) == environmentID,
+                      let outcome = T3CodeSessionSource.scheduledRunOutcome(dbPath: db, runID: runID) else { continue }
+                items[index].holdsCheckout = nil
+                items[index].checkoutRunID = nil
+                settled = true
+                guard item.repeatOnReset, item.status == .pending else { continue }
+                if outcome == "usage_limit" {
+                    let usage = resolveUsage(item.providerID)
+                    let nextReset = [usage?.fiveHour?.resetsAt, usage?.weekly?.resetsAt, usage?.monthly?.resetsAt]
+                        .compactMap { $0 }
+                        .filter { $0 > now }
+                        .min() ?? now.addingTimeInterval(5 * 60 * 60)
+                    items[index].scheduledFor = nextReset
+                    items[index].trigger = .onQuotaReset(resetsAt: nextReset, bufferSeconds: item.bufferSeconds)
+                    items[index].quotaRetryConfirmed = true
+                } else {
+                    items[index].status = outcome == "completed" ? .sent : .failed("T3 run ended with status: \(outcome).")
+                    items[index].completedAt = now
+                }
+            } else if item.repeatOnReset, item.status == .pending, item.sentCount > 0,
+                      item.quotaRetryConfirmed != true, item.holdsCheckout != true {
+                items[index].status = .failed("The previous dispatch has no run record to verify a usage-limit retry.")
+                items[index].completedAt = now
+                settled = true
+            }
+        }
+        if settled { persistAndNotify() }
+        propagateParentFailures(now: now)
+
         let sessions = sessionsOverride ?? sessionStore?.sessions ?? []
 
         let dueIDs = items
@@ -321,7 +338,7 @@ final class ContinuationStore {
             let item = items[index]
             guard ContinuationPolicy.isReady(item, now: now, usage: resolveUsage(item.providerID),
                                              allItems: items, sessions: sessions) else { continue }
-            await dispatchItem(at: index, now: now, usageProvider: resolveUsage)
+            await dispatchItem(at: index, now: now)
         }
         rescheduleTimer()
     }
@@ -352,8 +369,7 @@ final class ContinuationStore {
 
     private func dispatchItem(
         at index: Int,
-        now: Date,
-        usageProvider: (String) -> ProviderUsage?
+        now: Date
     ) async {
         let id = items[index].id
         var itemToSend = items[index]
@@ -405,6 +421,24 @@ final class ContinuationStore {
             itemToSend.sharedCheckout = parent.sharedCheckout
         }
 
+        guard !isDispatching else { return }
+        isDispatching = true
+        defer { isDispatching = false }
+        if let checkout = itemToSend.sharedCheckout,
+           items.contains(where: { $0.holdsCheckout == true && $0.sharedCheckout?.path == checkout.path }) {
+            return
+        }
+        do {
+            try await runner.prepare(itemToSend)
+        } catch {
+            guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { return }
+            items[index].status = .failed(error.localizedDescription)
+            items[index].completedAt = now
+            persistAndNotify()
+            return
+        }
+        guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending && !$0.isPaused }) else { return }
+
         if let checkout = itemToSend.sharedCheckout {
             guard !items.contains(where: { $0.holdsCheckout == true && $0.sharedCheckout?.path == checkout.path }) else {
                 return
@@ -436,28 +470,22 @@ final class ContinuationStore {
         do {
             let result = try await runner.send(itemToSend)
             if let doneIndex = items.firstIndex(where: { $0.id == id }) {
-                if items[doneIndex].holdsCheckout == true {
+                let guarded = items[doneIndex].holdsCheckout == true
+                if guarded && result.runID == nil {
+                    items[doneIndex].status = .failed("T3 did not return a run ID. Verify the turn in T3 before releasing the checkout.")
+                    persistAndNotify()
+                    return
+                }
+                if guarded || items[doneIndex].repeatOnReset {
                     items[doneIndex].checkoutRunID = result.runID
-                    guard result.runID != nil else {
-                        items[doneIndex].status = .failed("T3 did not return a run ID. Verify the turn in T3 before releasing the checkout.")
-                        persistAndNotify()
-                        return
-                    }
                 }
                 items[doneIndex].dispatchedAt = now
                 items[doneIndex].lastSentAt = now
                 items[doneIndex].sentCount += 1
                 items[doneIndex].resolvedThreadID = result.threadID
                     ?? ContinuationPolicy.threadIDFromTarget(itemToSend.target)
-                if items[doneIndex].repeatOnReset {
-                    let usage = usageProvider(items[doneIndex].providerID)
-                    let nextReset = [usage?.fiveHour?.resetsAt, usage?.weekly?.resetsAt, usage?.monthly?.resetsAt]
-                        .compactMap { $0 }
-                        .filter { $0 > now.addingTimeInterval(60) }
-                        .min()
-                        ?? now.addingTimeInterval(5 * 60 * 60)
-                    items[doneIndex].scheduledFor = nextReset
-                    items[doneIndex].trigger = .onQuotaReset(resetsAt: nextReset, bufferSeconds: items[doneIndex].bufferSeconds)
+                if items[doneIndex].repeatOnReset, result.runID != nil {
+                    items[doneIndex].quotaRetryConfirmed = nil
                     items[doneIndex].status = .pending
                 } else {
                     items[doneIndex].status = .sent
@@ -478,10 +506,11 @@ final class ContinuationStore {
         timer = nil
 
         let activePending = pendingItems.filter { !$0.isPaused }
-        guard !activePending.isEmpty || items.contains(where: { $0.holdsCheckout == true && $0.checkoutRunID != nil }) else { return }
+        guard !activePending.isEmpty || items.contains(where: { $0.checkoutRunID != nil }) else { return }
 
         let nextDates = activePending.compactMap(\.trigger.fireAfter)
         let hasDependencyWait = activePending.contains { $0.trigger.parentID != nil }
+            || items.contains { $0.checkoutRunID != nil }
 
         let now = Date()
         let earliestDelay = nextDates.map { max(1, $0.timeIntervalSince(now)) }.min()
