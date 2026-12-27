@@ -29,6 +29,7 @@ if [ "$CONFIG" = "release" ]; then
     strip -x "$APP/Contents/MacOS/AgentTrace"
 fi
 [ -f "$ROOT/Assets/AppIcon.icns" ] && cp "$ROOT/Assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp "$ROOT/Scripts/t3-secondary.sh" "$APP/Contents/Resources/"
 # Must live in Contents/Resources: codesign rejects unsealed content at the app root.
 RES_BUNDLE="$BIN_DIR/AgentTrace_AgentTrace.bundle"
 DEST_BUNDLE="$APP/Contents/Resources/AgentTrace_AgentTrace.bundle"

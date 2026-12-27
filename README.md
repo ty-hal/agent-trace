@@ -96,7 +96,7 @@ t3 project add --base-dir "$HOME/.t3-secondary" /absolute/path/to/project
 
 In Agent Trace, pick the second account and choose a **Secondary T3** thread or **New secondary T3 thread**. Pending messages are bound to that environment and login. If you previously scheduled a secondary T3 message, edit it and choose the target in the new environment.
 
-For batch scheduling, list secondary project IDs with `AgentTrace --schedule projects --secondary --json` and set `providerID` to `codex-secondary` in the batch. Keep the secondary T3 runtime and Agent Trace running for unattended dispatch. Restart the secondary runtime after changing its Codex login.
+For batch scheduling, list secondary project IDs with `AgentTrace --schedule projects --secondary --json` and set `providerID` to `codex-secondary` in the batch. Set `"repeatOnReset": true` on a batch item with `"triggerType": "onQuotaReset"` to retry after a confirmed T3 usage-limit failure. Completed runs and other failures stop the schedule. Keep Agent Trace running for unattended dispatch. It starts the secondary T3 runtime when a due message needs it. Restart the secondary runtime after changing its Codex login.
 
 ## Share a PR checkout between Codex accounts
 

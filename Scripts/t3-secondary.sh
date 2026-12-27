@@ -3,7 +3,7 @@ set -eu
 
 t3_home="$HOME/.t3-secondary"
 codex_home="$HOME/.codex_secondary"
-t3_cli=$(command -v t3 || true)
+t3_cli=${AGENT_TRACE_T3_CLI:-$(command -v t3 || true)}
 if [ -z "$t3_cli" ]; then
     t3_cli="$HOME/.local/bin/t3"
 fi

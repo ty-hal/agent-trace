@@ -241,7 +241,7 @@ final class ProviderCardView: NSView {
             details += " · \(condition.displayName.lowercased())"
         case .onQuotaReset:
             if item.repeatOnReset {
-                details += " · repeats"
+                details += item.checkoutRunID == nil ? " · retries on limit" : " · awaiting outcome"
             }
         }
         if item.isPaused {
