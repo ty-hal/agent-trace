@@ -92,6 +92,10 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
     let providerID: String
     let codexIdentity: String?
     let t3EnvironmentID: String?
+    var sharedCheckout: SharedCheckout? = nil
+    var holdsCheckout: Bool? = nil
+    var checkoutRunID: String? = nil
+    var checkoutIssue: String? = nil
     let target: ContinuationTarget
     let sessionTitle: String
     var prompt: String
@@ -160,6 +164,7 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case sharedCheckout, holdsCheckout, checkoutRunID, checkoutIssue
         case id, providerID, codexIdentity, t3EnvironmentID, target, sessionTitle, prompt, model, thinkingLevel
         case repeatOnReset, scheduledFor, bufferSeconds, trigger
         case cancelOnParentFailure, isPaused, resolvedThreadID, dispatchedAt
@@ -214,6 +219,10 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
             lastSentAt: lastSentAt,
             sentCount: sentCount
         )
+        sharedCheckout = try c.decodeIfPresent(SharedCheckout.self, forKey: .sharedCheckout)
+        holdsCheckout = try c.decodeIfPresent(Bool.self, forKey: .holdsCheckout)
+        checkoutRunID = try c.decodeIfPresent(String.self, forKey: .checkoutRunID)
+        checkoutIssue = try c.decodeIfPresent(String.self, forKey: .checkoutIssue)
     }
 
     var fireAfter: Date {
@@ -230,8 +239,11 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
 struct ContinuationDispatchResult: Equatable, Sendable {
     var threadID: String?
 
-    init(threadID: String? = nil) {
+    var runID: String?
+
+    init(threadID: String? = nil, runID: String? = nil) {
         self.threadID = threadID
+        self.runID = runID
     }
 }
 
@@ -370,6 +382,12 @@ struct DefaultContinuationRunner: ContinuationRunner {
            expected != CodexAccountSelection.identityKey(for: continuation.providerID) {
             throw ContinuationRunnerError.codexRouting("The selected Codex login changed. Reopen the schedule and choose the account again.")
         }
+        if let checkout = continuation.sharedCheckout {
+            guard continuation.codexIdentity != nil else {
+                throw ContinuationRunnerError.codexRouting("Rebind this schedule to the selected Codex login.")
+            }
+            try checkout.validate(target: continuation.target, db: SharedCheckout.database(for: continuation.providerID))
+        }
         switch continuation.target {
         case let .codexSession(id):
             guard let home = CodexAccountSelection.home(for: continuation.providerID) else {
@@ -380,11 +398,11 @@ struct DefaultContinuationRunner: ContinuationRunner {
                                      thinkingLevel: continuation.thinkingLevel, home: home)
             return ContinuationDispatchResult(threadID: id)
         case let .t3Thread(id):
-            try await sendT3ThreadMessage(threadID: id, continuation: continuation,
+            let runID = try await sendT3ThreadMessage(threadID: id, continuation: continuation,
                                           route: binding == nil ? [] : ["--base-dir", CodexAccountSelection.secondaryT3Home.path])
-            return ContinuationDispatchResult(threadID: id)
+            return ContinuationDispatchResult(threadID: id, runID: runID)
         case let .t3NewThread(projectID, _, title, worktreeBase, branch):
-            let threadID = try await startT3Thread(
+            return try await startT3Thread(
                 projectID: projectID,
                 message: continuation.prompt,
                 title: title,
@@ -395,7 +413,6 @@ struct DefaultContinuationRunner: ContinuationRunner {
                 branch: branch,
                 route: binding == nil ? [] : ["--base-dir", CodexAccountSelection.secondaryT3Home.path]
             )
-            return ContinuationDispatchResult(threadID: threadID)
         case let .sameThreadAs(parentItemID):
             throw ContinuationRunnerError.unresolvedParentThread(parentItemID)
         case let .t3Webhook(rawURL):
@@ -414,7 +431,7 @@ struct DefaultContinuationRunner: ContinuationRunner {
         worktreeBase: String?,
         branch: String?,
         route: [String]
-    ) async throws -> String? {
+    ) async throws -> ContinuationDispatchResult {
         guard let executable = t3Executable() else {
             throw ContinuationRunnerError.executableNotFound("t3")
         }
@@ -456,9 +473,10 @@ struct DefaultContinuationRunner: ContinuationRunner {
 
         if let data = stdout.data(using: .utf8),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            return (json["threadId"] as? String) ?? (json["id"] as? String)
+            return ContinuationDispatchResult(threadID: (json["threadId"] as? String) ?? (json["id"] as? String),
+                                              runID: json["runId"] as? String)
         }
-        return stdout.isEmpty ? nil : stdout
+        return ContinuationDispatchResult(threadID: stdout.isEmpty ? nil : stdout)
     }
 
     private func sendCodexQueue(
@@ -503,7 +521,7 @@ struct DefaultContinuationRunner: ContinuationRunner {
         }
     }
 
-    private func sendT3ThreadMessage(threadID: String, continuation: ScheduledContinuation, route: [String]) async throws {
+    private func sendT3ThreadMessage(threadID: String, continuation: ScheduledContinuation, route: [String]) async throws -> String? {
         guard let executable = t3Executable() else {
             throw ContinuationRunnerError.executableNotFound("t3")
         }
@@ -528,6 +546,11 @@ struct DefaultContinuationRunner: ContinuationRunner {
         let message = continuation.prompt
         // Pick one transport before sending to avoid duplicating a turn on ambiguous failures.
         let token = t3Token()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if continuation.sharedCheckout != nil {
+            let response = try await Self.runProcess(executablePath: executable,
+                arguments: ["thread", "send", threadID, "-", "--json"] + route, name: "t3", input: message)
+            return (try JSONSerialization.jsonObject(with: Data(response.utf8)) as? [String: Any])?["runId"] as? String
+        }
         if !route.isEmpty || token.isEmpty {
             _ = try await Self.runProcess(
                 executablePath: executable,
@@ -535,7 +558,7 @@ struct DefaultContinuationRunner: ContinuationRunner {
                 name: "t3",
                 input: message
             )
-            return
+            return nil
         }
         let rawURL = try await Self.runProcess(
             executablePath: executable,
@@ -580,6 +603,7 @@ struct DefaultContinuationRunner: ContinuationRunner {
             let body = String(data: data, encoding: .utf8) ?? ""
             throw ContinuationRunnerError.mcpError("HTTP \(http.statusCode): \(body)")
         }
+        return nil
     }
 
     private static func resolveExecutable(name: String, candidates: [String]) -> String? {

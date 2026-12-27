@@ -98,6 +98,21 @@ In Agent Trace, pick the second account and choose a **Secondary T3** thread or 
 
 For batch scheduling, list secondary project IDs with `AgentTrace --schedule projects --secondary --json` and set `providerID` to `codex-secondary` in the batch. Keep the secondary T3 runtime and Agent Trace running for unattended dispatch. Restart the secondary runtime after changing its Codex login.
 
+## Share a PR checkout between Codex accounts
+
+Keep the main checkout for setup and baseline checks. Use one Git checkout per PR branch and register its exact root as a project in both T3 environments. Use `git worktree list` to locate a checkout you already have.
+
+```sh
+t3 project add /absolute/path/to/feature-checkout
+t3 project add --base-dir "$HOME/.t3-secondary" /absolute/path/to/feature-checkout
+```
+
+Agent Trace offers one **Shared checkout** target for folders registered once in each environment. Pick either Codex account and schedule the message. For batches, use the project ID from the selected environment, set `"sharedCheckout": true` on a `t3NewThread` item, and omit `worktreeBase` and `branch`. Same-thread follow-ups inherit the parent checkout when dispatched.
+
+Agent Trace checks the saved checkout, Git branch and T3 environment before dispatch. It pauses a schedule if the checkout changed and waits for the previous guarded run to finish before sending another message to that checkout. Other checkouts can proceed. If T3 stops responding before Agent Trace saves a run ID, inspect the turn in T3 and confirm it is idle before using `AgentTrace --schedule release-checkout <uuid> --confirmed-idle`. This releases the hold and does not resend the message.
+
+Manual T3 threads should use **Local** mode in the registered project. Coordinate edits, staging, commits, and branch switches with the scheduled writer. Agent Trace can coordinate shared-checkout schedules in its running scheduler. Legacy schedules, manually started turns, and other editors can still write to the folder.
+
 ## Release process (notarized) & Homebrew
 
 Bump `APP_VERSION` in `Scripts/build-app.sh`, then:

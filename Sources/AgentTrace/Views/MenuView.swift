@@ -479,7 +479,7 @@ final class MenuViewController: NSViewController {
     final class ResumeTargetChoice: NSObject {
         enum Kind {
             case t3Thread(AgentSession, isSecondary: Bool)
-            case t3NewThread(T3ProjectRecord)
+            case t3NewThread(T3ProjectRecord, shared: Bool)
             case sameThreadAs(UUID, String)
             case t3Webhook
             case codexSession(id: String, title: String, accountID: String)
@@ -863,7 +863,7 @@ final class MenuViewController: NSViewController {
 
     func presentScheduleResumeDialog(
         for provider: any UsageProvider, resetAt: Date, editing item: ScheduledContinuation? = nil,
-        preview: (project: T3ProjectRecord, sessions: [CodexSessionEntry], render: (NSView) throws -> Void)? = nil
+        preview: (projects: [T3ProjectRecord], sessions: [CodexSessionEntry], render: (NSView) throws -> Void)? = nil
     ) async throws {
         let alert = NSAlert()
         alert.messageText = item == nil ? "Schedule Message" : "Edit Scheduled Message"
@@ -905,8 +905,14 @@ final class MenuViewController: NSViewController {
                         ($0.id, $0.title, $0.updatedRaw, account.id, account.displayName)
                     }
             }.sorted { $0.updatedRaw > $1.updatedRaw }
-        let projects = preview.map { [$0.project] } ?? (T3CodeSessionSource.fetchProjects()
+        let projects = preview?.projects ?? (T3CodeSessionSource.fetchProjects()
             + (hasCodexOptions ? T3CodeSessionSource.fetchSecondaryProjects() : []))
+        let projectsByCheckout = Dictionary(grouping: projects.filter { $0.workspaceRoot != nil }) {
+            SharedCheckout.canonical($0.workspaceRoot ?? "")
+        }
+        let sharedProjects = projectsByCheckout.filter { _, matches in
+            matches.filter(\.isSecondary).count == 1 && matches.filter { !$0.isSecondary }.count == 1
+        }
         let existingPending = preview == nil ? ContinuationStore.shared.pendingItems.filter { $0.id != item?.id } : []
         let parents = preview == nil ? ContinuationStore.shared.items.filter { candidate in
             candidate.id != item?.id && (candidate.status == .pending || candidate.id == item?.parentID)
@@ -925,9 +931,11 @@ final class MenuViewController: NSViewController {
         let targetPopup = NSPopUpButton()
         targetPopup.translatesAutoresizingMaskIntoConstraints = false
         for project in projects {
-            let label = project.isSecondary ? "New secondary T3 thread" : "New thread"
-            targetPopup.addItem(withTitle: "\(label): \(project.title)")
-            targetPopup.lastItem?.representedObject = ResumeTargetChoice(.t3NewThread(project))
+            let shared = project.workspaceRoot.map { sharedProjects[SharedCheckout.canonical($0)] != nil } ?? false
+            if shared && project.isSecondary { continue }
+            let label = shared ? "Shared checkout" : project.isSecondary ? "New secondary T3 thread" : "New thread"
+            ResumeTargetChoice(.t3NewThread(project, shared: shared)).add(
+                to: targetPopup, title: "\(label): \(project.title)", at: targetPopup.numberOfItems)
         }
         for pending in existingPending {
             targetPopup.addItem(withTitle: "Same thread as: \(queuedTitle(pending))")
@@ -1301,17 +1309,27 @@ final class MenuViewController: NSViewController {
 
                 let target: ContinuationTarget
                 let title: String
+                var checkout: SharedCheckout?
                 let custom = customIDField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 let secondary = accountID == CodexAccountSelection.secondaryID
                 switch choice.kind {
                 case let .saved(savedTarget, savedTitle):
+                    if let item, item.sharedCheckout != nil, item.providerID != accountID {
+                        throw ScheduleFormError("Choose the shared checkout again to change accounts.")
+                    }
+                    checkout = item?.sharedCheckout
                     (target, title) = (savedTarget, savedTitle)
-                case let .t3NewThread(project):
+                case let .t3NewThread(project, shared):
+                    let match = project.workspaceRoot.flatMap {
+                        sharedProjects[SharedCheckout.canonical($0)]?.first { $0.isSecondary == secondary }
+                    }
+                    let project = shared ? (match ?? project) : project
                     guard project.isSecondary == secondary else {
                         throw ScheduleFormError("Choose a project in the selected account’s T3 environment.")
                     }
+                    if shared { checkout = try SharedCheckout.bind(projectID: project.id, providerID: accountID) }
                     (target, title) = (.t3NewThread(projectID: project.id, projectName: project.title),
-                                       "New thread (\(project.title))")
+                                       checkout.map { "\(project.title) · \($0.branch)" } ?? "New thread (\(project.title))")
                 case let .sameThreadAs(parentID, parentTitle):
                     (target, title) = (.sameThreadAs(parentItemID: parentID), "Same thread: \(parentTitle)")
                 case let .t3Thread(session, isSecondary):
@@ -1408,7 +1426,7 @@ final class MenuViewController: NSViewController {
                 }
                 let entries = prompts.map { rawPrompt in
                     let prompt = rawPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-                    return ScheduledContinuation(
+                    var entry = ScheduledContinuation(
                         id: item?.id ?? UUID(), providerID: accountID,
                         codexIdentity: binding?.identity ?? CodexAccountSelection.identityKey(for: accountID),
                         t3EnvironmentID: binding?.id,
@@ -1422,6 +1440,8 @@ final class MenuViewController: NSViewController {
                         trigger: selectedTrigger, cancelOnParentFailure: item?.cancelOnParentFailure ?? true,
                         isPaused: item?.isPaused ?? false, createdAt: item?.createdAt ?? Date()
                     )
+                    entry.sharedCheckout = checkout
+                    return entry
                 }
                 try ContinuationStore.shared.saveScheduledMessages(entries, editing: item?.id)
                 return

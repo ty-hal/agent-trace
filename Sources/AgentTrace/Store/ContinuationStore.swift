@@ -11,6 +11,7 @@ final class ContinuationStore {
 
     private let storageURL: URL
     private let runner: any ContinuationRunner
+    private let checkoutDatabase: (String) -> String
     private weak var usageStore: UsageStore?
     private weak var sessionStore: SessionStore?
     private var timer: DispatchSourceTimer?
@@ -22,10 +23,12 @@ final class ContinuationStore {
 
     init(
         storageURL: URL = ContinuationStore.defaultStorageURL(),
-        runner: any ContinuationRunner = DefaultContinuationRunner()
+        runner: any ContinuationRunner = DefaultContinuationRunner(),
+        checkoutDatabase: @escaping (String) -> String = SharedCheckout.database(for:)
     ) {
         self.storageURL = storageURL
         self.runner = runner
+        self.checkoutDatabase = checkoutDatabase
         self.items = Self.load(from: storageURL)
     }
 
@@ -184,6 +187,7 @@ final class ContinuationStore {
                 throw ScheduleEditError.dependencyCycle
             }
             let current = items[index]
+            guard current.holdsCheckout != true else { throw ScheduleEditError.checkoutInUse }
             edited.lastSentAt = current.lastSentAt
             edited.sentCount = current.sentCount
             edited.dispatchedAt = current.dispatchedAt
@@ -276,6 +280,18 @@ final class ContinuationStore {
         isEvaluating = true
         defer { isEvaluating = false }
 
+        var released = false
+        for index in items.indices where items[index].holdsCheckout == true {
+            let item = items[index]
+            guard let checkout = item.sharedCheckout, let runID = item.checkoutRunID else { continue }
+            let db = checkoutDatabase(item.providerID)
+            guard T3CodeSessionSource.loadEnvironmentID(forDatabasePath: db) == checkout.environmentID,
+                  T3CodeSessionSource.sharedRunSettled(dbPath: db, runID: runID) else { continue }
+            items[index].holdsCheckout = nil
+            items[index].checkoutRunID = nil
+            released = true
+        }
+        if released { persistAndNotify() }
         propagateParentFailures(now: now)
 
         let resolveUsage: (String) -> ProviderUsage? = usageProvider ?? { [weak self] providerID in
@@ -340,9 +356,7 @@ final class ContinuationStore {
         usageProvider: (String) -> ProviderUsage?
     ) async {
         let id = items[index].id
-        items[index].status = .running
         var itemToSend = items[index]
-        persistAndNotify()
 
         if case let .sameThreadAs(parentID) = itemToSend.target {
             if let parent = items.first(where: { $0.id == parentID }),
@@ -388,11 +402,48 @@ final class ContinuationStore {
                 lastSentAt: itemToSend.lastSentAt,
                 sentCount: itemToSend.sentCount
             )
+            itemToSend.sharedCheckout = parent.sharedCheckout
+        }
+
+        if let checkout = itemToSend.sharedCheckout {
+            guard !items.contains(where: { $0.holdsCheckout == true && $0.sharedCheckout?.path == checkout.path }) else {
+                return
+            }
+            do {
+                try checkout.validate(target: itemToSend.target, db: checkoutDatabase(itemToSend.providerID))
+            } catch {
+                items[index].isPaused = true
+                items[index].checkoutIssue = error.localizedDescription
+                persistAndNotify()
+                return
+            }
+            items[index].sharedCheckout = checkout
+            items[index].holdsCheckout = true
+        }
+        items[index].checkoutIssue = nil
+        items[index].status = .running
+        do {
+            // Record the claim before calling T3 so an unknown receipt survives a restart.
+            try Self.write(items, to: storageURL)
+            notifyChange()
+        } catch {
+            items[index].holdsCheckout = nil
+            items[index].status = .failed("Could not save dispatch state: \(error.localizedDescription)")
+            persistAndNotify()
+            return
         }
 
         do {
             let result = try await runner.send(itemToSend)
             if let doneIndex = items.firstIndex(where: { $0.id == id }) {
+                if items[doneIndex].holdsCheckout == true {
+                    items[doneIndex].checkoutRunID = result.runID
+                    guard result.runID != nil else {
+                        items[doneIndex].status = .failed("T3 did not return a run ID. Verify the turn in T3 before releasing the checkout.")
+                        persistAndNotify()
+                        return
+                    }
+                }
                 items[doneIndex].dispatchedAt = now
                 items[doneIndex].lastSentAt = now
                 items[doneIndex].sentCount += 1
@@ -427,7 +478,7 @@ final class ContinuationStore {
         timer = nil
 
         let activePending = pendingItems.filter { !$0.isPaused }
-        guard !activePending.isEmpty else { return }
+        guard !activePending.isEmpty || items.contains(where: { $0.holdsCheckout == true && $0.checkoutRunID != nil }) else { return }
 
         let nextDates = activePending.compactMap(\.trigger.fireAfter)
         let hasDependencyWait = activePending.contains { $0.trigger.parentID != nil }
@@ -491,10 +542,12 @@ final class ContinuationStore {
 private enum ScheduleEditError: LocalizedError {
     case noLongerPending
     case dependencyCycle
+    case checkoutInUse
 
     var errorDescription: String? {
         switch self {
         case .noLongerPending: "This message is no longer pending."
+        case .checkoutInUse: "Wait for the current shared-checkout turn to finish before editing this schedule."
         case .dependencyCycle: "Choose a dependency that does not depend on this message."
         }
     }

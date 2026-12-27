@@ -145,6 +145,45 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         return projects
     }
 
+    static func threadCheckout(dbPath: String, threadID: String) -> String? {
+        let sql = """
+        SELECT COALESCE(NULLIF(t.worktree_path, ''), p.workspace_root)
+        FROM projection_threads t JOIN projection_projects p ON t.project_id = p.project_id
+        WHERE t.thread_id = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+        """
+        return lookup(dbPath: dbPath, sql: sql, id: threadID)
+    }
+
+    static func sharedRunSettled(dbPath: String, runID: String) -> Bool {
+        let sql = """
+        SELECT r.status
+        FROM orchestration_v2_projection_runs r
+        WHERE r.run_id = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_subagents s
+            WHERE s.thread_id = r.thread_id
+              AND (s.status IN ('pending', 'running', 'waiting')
+                OR s.completion_delivery_state IN ('pending', 'claimed'))
+          )
+        """
+        guard let status = lookup(dbPath: dbPath, sql: sql, id: runID) else { return false }
+        return ["completed", "failed", "interrupted", "cancelled"].contains(status)
+    }
+
+    private static func lookup(dbPath: String, sql: String, id: String) -> String? {
+        var db: OpaquePointer?
+        let status = sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil)
+        defer { if let db { sqlite3_close(db) } }
+        guard status == SQLITE_OK, let db else { return nil }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        guard sqlite3_bind_text(stmt, 1, id, -1, transient) == SQLITE_OK,
+              sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return columnText(stmt, 0).nonBlank
+    }
+
     private func fetchSnapshotSync() -> SessionSnapshot {
         let dbPath = stateDatabasePath
         let walPath = dbPath + "-wal"

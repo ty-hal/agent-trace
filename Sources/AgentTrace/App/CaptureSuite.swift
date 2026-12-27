@@ -128,13 +128,17 @@ enum CaptureSuite {
             sessionTitle: "New thread (Agent Trace)", prompt: "Check scheduled message layout",
             scheduledFor: now.addingTimeInterval(3600))
         let previewProject = T3ProjectRecord(id: "fixture", title: "Agent Trace", workspaceRoot: nil)
-        for (name, item) in [("schedule-edit", scheduled), ("schedule-batch", nil), ("schedule-secondary", nil), ("schedule-recent", scheduled)] {
+        for (name, item) in [("schedule-edit", scheduled), ("schedule-batch", nil), ("schedule-secondary", nil), ("schedule-recent", scheduled), ("schedule-shared", nil)] {
             let isSecondary = name == "schedule-secondary"
             var project = previewProject
             project.isSecondary = isSecondary
+            let projects = name == "schedule-shared" ? [
+                T3ProjectRecord(id: "primary", title: "Agent Trace", workspaceRoot: "/tmp/agent-trace-feature"),
+                T3ProjectRecord(id: "secondary", title: "Agent Trace", workspaceRoot: "/tmp/agent-trace-feature", isSecondary: true)
+            ] : [project]
             try await menuController.presentScheduleResumeDialog(
                 for: accounts[isSecondary ? 1 : 0], resetAt: scheduled.scheduledFor, editing: item,
-                preview: (project, name == "schedule-recent" ? (1...12).map {
+                preview: (projects, name == "schedule-recent" ? (1...12).map {
                     ("session-\($0)", "Review scheduled messages", "", accounts[0].id, accounts[0].displayName)
                 } : [], { view in
                     try renderPNG(view, width: 320, fill: NSColor(white: 0.118, alpha: 1),

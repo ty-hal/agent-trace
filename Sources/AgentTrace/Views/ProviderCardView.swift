@@ -257,7 +257,7 @@ final class ProviderCardView: NSView {
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
         editButton.imagePosition = .imageLeading
         editButton.contentTintColor = .secondaryLabelColor
-        editButton.toolTip = "Edit: \(details)"
+        editButton.toolTip = item.checkoutIssue ?? "Edit: \(details)"
         editButton.setAccessibilityLabel("Edit scheduled message: \(details)")
         editButton.identifier = NSUserInterfaceItemIdentifier(item.id.uuidString)
         editButton.setContentHuggingPriority(.defaultLow, for: .horizontal)
