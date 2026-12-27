@@ -66,3 +66,75 @@ Launch-at-login (`SMAppService.mainApp.register()`) only works from the **bundle
 ## UI conventions
 
 Native macOS look, set by the user: stock SwiftUI controls only (`GroupBox`, `ProgressView`), **no custom colors** (system semantic colors only: usage bars are tinted green < 50%, yellow < 75%, orange < 90%, red otherwise), official provider logos as template-tinted PDFs. Usage bars and labels read as **used** (e.g. "100% used" = consumed, bar full). `Package.swift` pins Swift 5 language mode to avoid strict-concurrency friction.
+
+## Scheduling from a T3 Code chat
+
+When the user asks to schedule a message in the current chat, use Agent Trace's
+CLI with `--here`. It reads `T3CODE_THREAD_ID` from the chat process and targets
+the primary T3 environment. Use `.build/debug/AgentTrace` after `make test` or
+`make start`'s bundled binary. Send the actual message in a JSON array on stdin
+via `--schedule batch --here --file - --json`. Generate one UUID as `requestID`
+per message and reuse it if retrying the same submission. For example:
+
+```json
+[{"requestID":"7204b44a-92a9-4dc2-9838-399f7606027f","prompt":"Review the deployment logs.","triggerType":"atTime","at":"2027-01-05T09:00:00-06:00"}]
+```
+
+Resolve relative times in the user's timezone. Report the saved message,
+trigger, destination, and ID after creation. Use `--schedule list --here --json`
+to look up schedules and `--schedule reschedule <uuid> --at <ISO8601> --here --json`
+to move a pending schedule to a fixed time. Pause, resume, and cancel also accept
+`--here`. For quota resets use `triggerType: "onQuotaReset"`. For dependencies
+use `triggerType: "afterItem"` and `afterItem: "<schedule UUID>"`.
+Agent Trace must be running for unattended dispatch.
+
+
+## Continue a T3 chat on another Codex account
+
+Treat “continue this on Codex Secondary” and “switch back to Ty’s MacBook”
+as requests to continue the current work on the selected account. A quota-blocked
+chat cannot initiate its own handoff. From a working chat on the destination
+account, the user can say “Pick up <source thread link> here” or attach a
+screenshot of the blocked thread or session with its title visible. A pasted
+title also works. Use the source thread and the working chat as the destination.
+For context extraction alone, return the brief without starting another run.
+
+For a screenshot or pasted title, search both T3 environments by the visible
+title. For the local secondary environment, use `t3 thread list` with its
+`--base-dir` and the relevant project. Use any visible project, account, branch,
+timestamp, or message excerpt to distinguish matches. Read the matched thread
+to confirm it before continuing. Ask for a distinguishing detail only if there
+is no unique match. Use the screenshot to identify the thread and retrieve the
+full context from T3.
+
+1. Read the source thread and the checkout before dispatching. Use T3's thread
+   read tool with the source environment, or local `t3 thread show <id> --json`
+   with explicit `--base-dir "$HOME/.t3"` for the local primary source or
+   `--base-dir "$HOME/.t3-secondary"` for the local secondary source. This read
+   requires the T3 runtime and thread access, with no Codex turn on the source
+   account. Capture
+   the latest user goal, constraints, decisions, current branch and HEAD, local
+   changes, checks already run, blockers, and the next concrete action. Include
+   the source thread link when available. Keep credentials and raw tool dumps
+   out of the brief.
+2. If both account instances are available in the source T3 environment, use
+   the same thread only after confirming that the destination instance
+   represents the requested login and that T3 can continue the thread with
+   that instance. Preserve the thread's modes. The separate local primary and
+   secondary environments use different thread IDs.
+3. For “pick up here,” verify the working chat is on the requested account and
+   its checkout matches the source. Once the source turn is idle or failed,
+   continue the task directly in the working chat using the brief. If a new
+   destination thread was requested, match the source checkout to the
+   destination project's exact workspace root. List projects with
+   `--schedule projects --json` and add `--secondary` for Codex Secondary.
+   Once the source turn is idle, submit the brief as the prompt in an Agent
+   Trace batch item with `targetType: "t3NewThread"`, the destination
+   `projectID`, `sharedCheckout: true`, and `providerID: "codex-secondary"`
+   or `"codex"`. Use `triggerType: "atTime"` with the current ISO8601 time
+   for immediate eligibility, or the trigger requested by the user. Use a
+   fresh `requestID` and reuse it on retries. If there is no exact checkout
+   match, provide the brief and report which checkout needs to be registered.
+4. Confirm the destination account, schedule ID, and checkout. Report the
+   destination thread link once T3 has created it. A saved schedule is pending
+   work until Agent Trace dispatches it.
