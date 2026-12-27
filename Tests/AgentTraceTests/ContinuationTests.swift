@@ -25,6 +25,10 @@ struct ContinuationTests {
         func sentIDs() -> [UUID] {
             sent.map(\.id)
         }
+
+        func sentTargets() -> [ContinuationTarget] {
+            sent.map(\.target)
+        }
     }
 
     private func tempStorageURL() -> URL {
@@ -89,8 +93,11 @@ struct ContinuationTests {
 
         let now = Date()
         let jobs = ["success", "quota", "other", "running"].map { runID in
-            var item = ScheduledContinuation(providerID: "codex", target: .t3Thread(id: runID),
-                sessionTitle: runID, repeatOnReset: true, sentCount: 1)
+            let target: ContinuationTarget = runID == "quota"
+                ? .t3NewThread(projectID: "project", projectName: "Project")
+                : .t3Thread(id: runID)
+            var item = ScheduledContinuation(providerID: "codex", target: target,
+                sessionTitle: runID, repeatOnReset: true, resolvedThreadID: "original-thread", sentCount: 1)
             item.checkoutRunID = runID
             return item
         }
@@ -105,6 +112,10 @@ struct ContinuationTests {
         #expect(store.items[2].status == .failed("T3 run ended with status: failed."))
         #expect(store.items[3].checkoutRunID == "running")
         #expect(await runner.sentIDs().isEmpty)
+        await store.evaluateDue(now: now.addingTimeInterval(6 * 60 * 60), usageProvider: { _ in
+            ProviderUsage(fiveHour: UsageWindow(usedPercent: 0, resetsAt: nil))
+        })
+        #expect(await runner.sentTargets() == [.t3Thread(id: "original-thread")])
     }
 
     @Test @MainActor

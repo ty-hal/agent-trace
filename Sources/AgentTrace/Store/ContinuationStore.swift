@@ -374,7 +374,16 @@ final class ContinuationStore {
         let id = items[index].id
         var itemToSend = items[index]
 
-        if case let .sameThreadAs(parentID) = itemToSend.target {
+        if itemToSend.repeatOnReset, itemToSend.sentCount > 0 {
+            guard let threadID = itemToSend.resolvedThreadID ?? ContinuationPolicy.threadIDFromTarget(itemToSend.target),
+                  !threadID.isEmpty else {
+                items[index].status = .failed("The previous dispatch has no thread ID to resume.")
+                items[index].completedAt = now
+                persistAndNotify()
+                return
+            }
+            itemToSend.target = .t3Thread(id: threadID)
+        } else if case let .sameThreadAs(parentID) = itemToSend.target {
             if let parent = items.first(where: { $0.id == parentID }),
                parent.providerID == CodexAccountSelection.secondaryID || itemToSend.providerID == CodexAccountSelection.secondaryID,
                parent.providerID != itemToSend.providerID || parent.t3EnvironmentID != itemToSend.t3EnvironmentID

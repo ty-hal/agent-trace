@@ -97,7 +97,7 @@ struct ScheduledContinuation: Identifiable, Codable, Equatable, Sendable {
     var checkoutRunID: String? = nil
     var quotaRetryConfirmed: Bool? = nil
     var checkoutIssue: String? = nil
-    let target: ContinuationTarget
+    var target: ContinuationTarget
     let sessionTitle: String
     var prompt: String
     var model: String?
