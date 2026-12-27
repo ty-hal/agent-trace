@@ -519,19 +519,7 @@ final class MenuViewController: NSViewController {
 
     @MainActor
     final class SessionResultsTable: NSTableView {
-        // AppKit hit-tests the row before forwarding the click to the table.
-        final class ResultRow: NSTableRowView {
-            var key = ""
-            var pickKey: ((String) -> Void)?
-
-            override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-            override func mouseDown(with event: NSEvent) {
-                pickKey?(key)
-            }
-        }
-
-        var pickKey: ((String) -> Void)?
+        var pickRow: ((Int) -> Void)?
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -542,20 +530,16 @@ final class MenuViewController: NSViewController {
 
         override func keyDown(with event: NSEvent) {
             if event.keyCode == 36 || event.keyCode == 76, selectedRow >= 0 {
-                pick(selectedRow)
+                pickRow?(selectedRow)
             } else {
                 super.keyDown(with: event)
             }
         }
 
         override func mouseDown(with event: NSEvent) {
-            pick(row(at: convert(event.locationInWindow, from: nil)))
+            pickRow?(row(at: convert(event.locationInWindow, from: nil)))
         }
 
-        private func pick(_ index: Int) {
-            guard index >= 0, let row = rowView(atRow: index, makeIfNecessary: true) as? ResultRow else { return }
-            pickKey?(row.key)
-        }
     }
 
     typealias CodexSessionEntry = (id: String, title: String, updatedRaw: String, accountID: String, accountName: String)
@@ -654,16 +638,6 @@ final class MenuViewController: NSViewController {
             rows.count
         }
 
-        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-            let identifier = NSUserInterfaceItemIdentifier("ResumeTargetRow")
-            let view = tableView.makeView(withIdentifier: identifier, owner: self) as? SessionResultsTable.ResultRow
-                ?? SessionResultsTable.ResultRow()
-            view.identifier = identifier
-            view.key = rows[row].key
-            view.pickKey = (tableView as? SessionResultsTable)?.pickKey
-            return view
-        }
-
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let identifier = NSUserInterfaceItemIdentifier("ResumeTargetCell")
             let field = (tableView.makeView(withIdentifier: identifier, owner: self) as? NSTextField) ?? {
@@ -678,18 +652,30 @@ final class MenuViewController: NSViewController {
             return field
         }
 
-        func pickResult(key: String) {
-            guard let picked = rows.first(where: { $0.key == key }) else { return }
+        // Read the visible row before AppKit can move focus or recycle table views.
+        func pickResult(for event: NSEvent) -> Bool {
+            guard event.type == .leftMouseDown, !resultsScroll.isHidden,
+                  let window = tableView.window, event.window === window else { return false }
+            let point = tableView.convert(event.locationInWindow, from: nil)
+            guard tableView.visibleRect.contains(point) else { return false }
+            return pickResult(at: tableView.row(at: point))
+        }
+
+        @discardableResult
+        func pickResult(at index: Int) -> Bool {
+            guard rows.indices.contains(index) else { return false }
+            let picked = rows[index]
             let existing = popup.itemArray.first { item in
                 (item.representedObject as? ResumeTargetChoice)?.searchKey == picked.key
             }
-            guard let item = existing ?? picked.choice.add(to: popup, title: picked.label, at: 0) else { return }
+            guard let item = existing ?? picked.choice.add(to: popup, title: picked.label, at: 0) else { return false }
             searchField.abortEditing()
             searchField.stringValue = ""
             popup.select(item)
             didChooseTarget?(picked.choice)
             resultsScroll.isHidden = true
             selectionChanged()
+            return true
         }
 
         func controlTextDidChange(_ obj: Notification) {
@@ -1239,7 +1225,7 @@ final class MenuViewController: NSViewController {
         targetPopup.action = #selector(PopupVisibilityHandler.targetChanged)
         tableView.dataSource = handler
         tableView.delegate = handler
-        tableView.pickKey = { [weak handler] key in handler?.pickResult(key: key) }
+        tableView.pickRow = { [weak handler] row in handler?.pickResult(at: row) }
         alert.accessoryView = container
         handler.didChooseTarget = { choice in
             let accountID: String?
@@ -1285,6 +1271,7 @@ final class MenuViewController: NSViewController {
             NSApp.abortModal()
         }
         let localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
+            if handler.pickResult(for: event) { return nil }
             let alertWindow = alert.window
             if let window = event.window, window.level.rawValue >= NSWindow.Level.popUpMenu.rawValue {
                 return event

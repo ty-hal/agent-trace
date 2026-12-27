@@ -61,14 +61,16 @@ struct ContinuationTests {
         )
         table.dataSource = handler
         table.delegate = handler
-        table.pickKey = { [weak handler] key in handler?.pickResult(key: key) }
+        table.pickRow = { [weak handler] row in handler?.pickResult(at: row) }
         search.delegate = handler
-        search.stringValue = "same title"
+        search.stringValue = "same"
         alert.layout()
         let window = alert.window
         window.orderFront(nil)
         defer { window.orderOut(nil) }
         window.makeFirstResponder(search)
+        handler.rebuildResults()
+        search.stringValue = "same title"
         handler.rebuildResults()
         table.scrollRowToVisible(17)
         let row = table.rect(ofRow: 17)
@@ -77,8 +79,7 @@ struct ContinuationTests {
             with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
         ))
-        try #require(!window.isKeyWindow)
-        window.sendEvent(click)
+        #expect(handler.pickResult(for: click))
         #expect(handler.selectedChoice?.searchKey == "codex:codex:session-17")
         #expect(popup.titleOfSelectedItem == handler.rows[17].label)
         #expect(search.stringValue.isEmpty)
@@ -102,7 +103,7 @@ struct ContinuationTests {
         table.delegate = handler
         handler.rebuildResults()
         #expect(handler.rows[0].label != handler.rows[1].label)
-        table.pickKey = { [weak handler] key in handler?.pickResult(key: key) }
+        table.pickRow = { [weak handler] row in handler?.pickResult(at: row) }
         let secondRow = table.rect(ofRow: 1)
         let click = try #require(NSEvent.mouseEvent(
             with: .leftMouseDown,
