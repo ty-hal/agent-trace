@@ -519,11 +519,21 @@ final class MenuViewController: NSViewController {
 
     @MainActor
     final class SessionResultsTable: NSTableView {
-        final class Cell: NSTextField {
+        // AppKit hit-tests the row before forwarding the click to the table.
+        final class ResultRow: NSTableRowView {
             var key = ""
+            var pickKey: ((String) -> Void)?
+
+            override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+            override func mouseDown(with event: NSEvent) {
+                pickKey?(key)
+            }
         }
 
         var pickKey: ((String) -> Void)?
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func resetCursorRects() {
             super.resetCursorRects()
@@ -543,8 +553,8 @@ final class MenuViewController: NSViewController {
         }
 
         private func pick(_ index: Int) {
-            guard index >= 0, let cell = view(atColumn: 0, row: index, makeIfNecessary: true) as? Cell else { return }
-            pickKey?(cell.key)
+            guard index >= 0, let row = rowView(atRow: index, makeIfNecessary: true) as? ResultRow else { return }
+            pickKey?(row.key)
         }
     }
 
@@ -644,16 +654,25 @@ final class MenuViewController: NSViewController {
             rows.count
         }
 
+        func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+            let identifier = NSUserInterfaceItemIdentifier("ResumeTargetRow")
+            let view = tableView.makeView(withIdentifier: identifier, owner: self) as? SessionResultsTable.ResultRow
+                ?? SessionResultsTable.ResultRow()
+            view.identifier = identifier
+            view.key = rows[row].key
+            view.pickKey = (tableView as? SessionResultsTable)?.pickKey
+            return view
+        }
+
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             let identifier = NSUserInterfaceItemIdentifier("ResumeTargetCell")
-            let field = (tableView.makeView(withIdentifier: identifier, owner: self) as? SessionResultsTable.Cell) ?? {
-                let tf = SessionResultsTable.Cell(labelWithString: "")
+            let field = (tableView.makeView(withIdentifier: identifier, owner: self) as? NSTextField) ?? {
+                let tf = NSTextField(labelWithString: "")
                 tf.identifier = identifier
                 tf.font = .systemFont(ofSize: 12)
                 tf.lineBreakMode = .byTruncatingTail
                 return tf
             }()
-            field.key = rows[row].key
             field.toolTip = rows[row].label + " · " + rows[row].key
             field.stringValue = rows[row].label
             return field
@@ -665,10 +684,10 @@ final class MenuViewController: NSViewController {
                 (item.representedObject as? ResumeTargetChoice)?.searchKey == picked.key
             }
             guard let item = existing ?? picked.choice.add(to: popup, title: picked.label, at: 0) else { return }
-            popup.select(item)
-            didChooseTarget?(picked.choice)
             searchField.abortEditing()
             searchField.stringValue = ""
+            popup.select(item)
+            didChooseTarget?(picked.choice)
             resultsScroll.isHidden = true
             selectionChanged()
         }
