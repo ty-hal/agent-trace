@@ -33,6 +33,58 @@ struct ContinuationTests {
     }
 
     @Test @MainActor
+    func scheduleSearchSelectsDisplayedSessionInScrolledWindow() throws {
+        let alert = NSAlert()
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 210))
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 176, width: 320, height: 26))
+        let search = NSSearchField(frame: NSRect(x: 0, y: 146, width: 320, height: 24))
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 320, height: 140))
+        let table = MenuViewController.SessionResultsTable(frame: scroll.bounds)
+        table.addTableColumn(NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Target")))
+        table.headerView = nil
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        for view in [popup, search, scroll] as [NSView] { container.addSubview(view) }
+        alert.accessoryView = container
+        let initial = MenuViewController.ResumeTargetChoice(.codexSession(id: "other", title: "Other", accountID: "codex"))
+        popup.select(initial.add(to: popup, title: "Codex: Other", at: 0))
+        let sessions: [MenuViewController.CodexSessionEntry] = (0..<24).map {
+            ("session-\($0)", "Same title", "", "codex", "Codex")
+        }
+        // Keep the accessory's fixed layout while the production handler updates the alert.
+        let stack = NSStackView(views: [NSView(frame: container.bounds)])
+        stack.setFrameSize(container.frame.size)
+        let handler = MenuViewController.PopupVisibilityHandler(
+            popup: popup, tableView: table, resultsScroll: scroll, searchField: search,
+            customIDField: NSTextField(), stack: stack, container: container, alert: alert,
+            allT3: [], allCodex: sessions
+        )
+        table.dataSource = handler
+        table.delegate = handler
+        table.pickKey = { [weak handler] key in handler?.pickResult(key: key) }
+        search.delegate = handler
+        search.stringValue = "same title"
+        alert.layout()
+        let window = alert.window
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        window.makeFirstResponder(search)
+        handler.rebuildResults()
+        table.scrollRowToVisible(17)
+        let row = table.rect(ofRow: 17)
+        let point = table.convert(NSPoint(x: row.midX, y: row.midY), to: nil)
+        let click = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        ))
+        try #require(!window.isKeyWindow)
+        window.sendEvent(click)
+        #expect(handler.selectedChoice?.searchKey == "codex:codex:session-17")
+        #expect(popup.titleOfSelectedItem == handler.rows[17].label)
+        #expect(search.stringValue.isEmpty)
+    }
+
+    @Test @MainActor
     func scheduleSearchSelectsThreadIDWhenTwoResultsHaveTheSameTitle() throws {
         let popup = NSPopUpButton()
         let table = MenuViewController.SessionResultsTable(frame: NSRect(x: 0, y: 0, width: 320, height: 140))
