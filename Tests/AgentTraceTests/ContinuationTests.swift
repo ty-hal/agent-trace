@@ -18,7 +18,8 @@ struct ContinuationTests {
                 throw ContinuationRunnerError.commandFailed("mock", exitCode: 1, stderr: "boom")
             }
             sent.append(continuation)
-            return ContinuationDispatchResult(threadID: ContinuationPolicy.threadIDFromTarget(continuation.target))
+            return ContinuationDispatchResult(threadID: ContinuationPolicy.threadIDFromTarget(continuation.target),
+                                              runID: continuation.sharedCheckout == nil ? nil : continuation.id.uuidString)
         }
 
         func sentIDs() -> [UUID] {
@@ -30,6 +31,67 @@ struct ContinuationTests {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("agent-trace-continuation-tests-\(UUID().uuidString)")
             .appendingPathComponent("continuations.json")
+    }
+
+    @Test @MainActor
+    func sharedCheckoutWaitsForExactRunAndPausesAfterBranchChange() async throws {
+        let storage = tempStorageURL()
+        let root = storage.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func run(_ executable: String, _ args: [String]) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: executable)
+            process.arguments = args
+            process.standardOutput = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            try #require(process.terminationStatus == 0)
+        }
+        let checkout = root.appendingPathComponent("feature")
+        let other = root.appendingPathComponent("other")
+        for folder in [checkout, other] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try run("/usr/bin/git", ["-C", folder.path, "init", "-q", "-b", "feature"])
+        }
+        try "environment-test".write(to: root.appendingPathComponent("environment-id"), atomically: true, encoding: .utf8)
+        let db = root.appendingPathComponent("statev2.sqlite").path
+        let now = Date()
+        func job(_ account: String, _ project: String, _ folder: URL) throws -> ScheduledContinuation {
+            var item = ScheduledContinuation(providerID: account, target: .t3NewThread(projectID: project, projectName: project),
+                sessionTitle: project, trigger: .atTime(now, waitForQuota: false))
+            item.sharedCheckout = SharedCheckout(path: SharedCheckout.canonical(folder.path), branch: "feature",
+                environmentID: "environment-test", gitDirectoryID: try #require(SharedCheckout.gitDirectoryID(at: folder.path)))
+            return item
+        }
+        let first = try job("codex", "a", checkout)
+        let second = try job("codex-secondary", "b", checkout)
+        let third = try job("codex", "c", other)
+        try run("/usr/bin/sqlite3", [db, """
+        CREATE TABLE projection_projects(project_id, title, workspace_root, deleted_at);
+        INSERT INTO projection_projects VALUES ('a','a','\(checkout.path)',NULL),('b','b','\(checkout.path)',NULL),('c','c','\(other.path)',NULL);
+        CREATE TABLE orchestration_v2_projection_runs(run_id, status, thread_id);
+        CREATE TABLE orchestration_v2_projection_subagents(thread_id, status, completion_delivery_state);
+        INSERT INTO orchestration_v2_projection_runs VALUES ('unrelated','completed','thread');
+        """])
+        ContinuationStore.save([first, second, third], to: storage)
+        let runner = MockRunner()
+        let store = ContinuationStore(storageURL: storage, runner: runner, checkoutDatabase: { _ in db })
+        await store.evaluateDue(now: now)
+        #expect(await runner.sentIDs() == [first.id, third.id])
+        let restarted = ContinuationStore(storageURL: storage, runner: runner, checkoutDatabase: { _ in db })
+        await restarted.evaluateDue(now: now)
+        #expect(await runner.sentIDs() == [first.id, third.id])
+        try run("/usr/bin/sqlite3", [db, """
+        INSERT INTO orchestration_v2_projection_runs VALUES ('\(first.id.uuidString)','completed','thread');
+        """])
+        try run("/usr/bin/git", ["-C", checkout.path, "symbolic-ref", "HEAD", "refs/heads/other"])
+        await restarted.evaluateDue(now: now)
+        #expect(restarted.items.first { $0.id == second.id }?.isPaused == true)
+        #expect(await runner.sentIDs() == [first.id, third.id])
+        try run("/usr/bin/git", ["-C", checkout.path, "symbolic-ref", "HEAD", "refs/heads/feature"])
+        restarted.resume(id: second.id)
+        await restarted.evaluateDue(now: now)
+        #expect(await runner.sentIDs() == [first.id, third.id, second.id])
     }
 
     @Test @MainActor

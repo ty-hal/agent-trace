@@ -9,6 +9,7 @@ enum ScheduleCLI {
         var projectID: String?
         var projectName: String?
         var title: String?
+        var sharedCheckout: Bool?
         var worktreeBase: String?
         var branch: String?
         var sameThreadAs: String? // UUID or "$alias"
@@ -132,6 +133,28 @@ enum ScheduleCLI {
             if wantsJSON { printEncodableJSON(items[i]) } else { print("Cancelled \(id.uuidString)") }
             Foundation.exit(0)
 
+        case "release-checkout":
+            guard rest.contains("--confirmed-idle"),
+                  let rawID = rest.first(where: { !$0.hasPrefix("-") }),
+                  let id = UUID(uuidString: rawID) else {
+                fputs("Inspect the turn in T3 first, then pass its schedule UUID and --confirmed-idle.\n", stderr)
+                Foundation.exit(1)
+            }
+            var items = ContinuationStore.load(from: storageURL)
+            guard let i = items.firstIndex(where: { $0.id == id && $0.holdsCheckout == true }) else {
+                fputs("No shared checkout is held by that schedule.\n", stderr)
+                Foundation.exit(1)
+            }
+            items[i].holdsCheckout = nil
+            items[i].checkoutRunID = nil
+            if items[i].status == .running {
+                items[i].status = .failed("Dispatch outcome unknown. Checkout released manually.")
+            }
+            ContinuationStore.save(items, to: storageURL)
+            notifyApp()
+            if wantsJSON { printEncodableJSON(items[i]) } else { print("Shared checkout released.") }
+            Foundation.exit(0)
+
         case "pause", "resume":
             guard let rawID = rest.first(where: { !$0.hasPrefix("-") }), let id = UUID(uuidString: rawID) else {
                 fputs("AgentTrace: valid UUID required\n", stderr)
@@ -245,7 +268,7 @@ enum ScheduleCLI {
             }
 
             let binding = try CodexAccountSelection.secondaryT3Binding(for: spec.providerID, target: target)
-            let item = ScheduledContinuation(
+            var item = ScheduledContinuation(
                 id: ids[i],
                 providerID: spec.providerID,
                 codexIdentity: binding?.identity ?? CodexAccountSelection.identityKey(for: spec.providerID),
@@ -261,6 +284,12 @@ enum ScheduleCLI {
                 cancelOnParentFailure: spec.cancelOnParentFailure ?? true,
                 isPaused: spec.isPaused ?? false
             )
+            if spec.sharedCheckout == true {
+                guard case let .t3NewThread(projectID, _, _, nil, nil) = target else {
+                    throw ContinuationRunnerError.codexRouting("A shared checkout needs a T3 project and cannot specify worktreeBase or branch.")
+                }
+                item.sharedCheckout = try SharedCheckout.bind(projectID: projectID, providerID: spec.providerID)
+            }
             created.append(item)
         }
 
@@ -309,6 +338,7 @@ enum ScheduleCLI {
           batch --file <path|-> [--json]
           pause <uuid> [--json]
           resume <uuid> [--json]
+          release-checkout <uuid> --confirmed-idle [--json]
           cancel <uuid> [--cascade] [--json]
         """, stderr)
     }
