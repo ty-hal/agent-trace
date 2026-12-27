@@ -557,17 +557,26 @@ final class ContinuationStore {
     }
 
     nonisolated static func load(from url: URL) -> [ScheduledContinuation] {
-        guard let data = try? Data(contentsOf: url) else { return [] }
+        (try? read(from: url)) ?? []
+    }
+
+    nonisolated static func read(from url: URL) throws -> [ScheduledContinuation] {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        return (try? decoder.decode([ScheduledContinuation].self, from: data)) ?? []
+        return try decoder.decode([ScheduledContinuation].self, from: data)
     }
 
     nonisolated static func save(_ items: [ScheduledContinuation], to url: URL) {
         try? write(items, to: url)
     }
 
-    private nonisolated static func write(_ items: [ScheduledContinuation], to url: URL) throws {
+    nonisolated static func write(_ items: [ScheduledContinuation], to url: URL) throws {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let encoder = JSONEncoder()

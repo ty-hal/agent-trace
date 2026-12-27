@@ -601,6 +601,26 @@ struct ContinuationTests {
         }
     }
 
+    @Test("A retried chat submission returns the saved schedule")
+    func cliChatRetry() throws {
+        let url = tempStorageURL()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let requestID = UUID()
+        let spec = ScheduleCLI.BatchItemSpec(
+            requestID: requestID,
+            targetType: "t3Thread",
+            threadID: "chat-thread",
+            prompt: "Review deployment logs",
+            triggerType: "atTime",
+            at: "2027-01-05T09:00:00-06:00"
+        )
+        let first = try ScheduleCLI.applyBatch(specs: [spec], storageURL: url)
+        let retry = try ScheduleCLI.applyBatch(specs: [spec], storageURL: url)
+        #expect(first.map(\.id) == [requestID])
+        #expect(retry.map(\.id) == [requestID])
+        #expect(ContinuationStore.load(from: url).map(\.id) == [requestID])
+    }
+
     @Test("ScheduleCLI.applyBatch links aliases atomically")
     func cliBatchAliases() throws {
         let url = tempStorageURL()

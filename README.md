@@ -98,6 +98,26 @@ In Agent Trace, pick the second account and choose a **Secondary T3** thread or 
 
 For batch scheduling, list secondary project IDs with `AgentTrace --schedule projects --secondary --json` and set `providerID` to `codex-secondary` in the batch. Set `"repeatOnReset": true` on a batch item with `"triggerType": "onQuotaReset"` to retry after a confirmed T3 usage-limit failure. Completed runs and other failures stop the schedule. Keep Agent Trace running for unattended dispatch. It starts the secondary T3 runtime when a due message needs it. Restart the secondary runtime after changing its Codex login.
 
+## Continue work when an account runs out of quota
+
+When a chat is blocked by quota, start a chat on the account that still has
+usage and open the same project checkout. Paste the blocked chat's link or
+title, or attach a screenshot with the thread title visible, and say **“Pick
+up this thread here.”** A visible project or branch helps if titles repeat.
+The working chat reads the source history
+through T3 and continues directly from the same files and local edits. The
+blocked account does not need another Codex turn.
+
+Before quota runs out, you can also ask **“Continue this on Codex Secondary”**
+or **“Switch back to Ty's MacBook”** from the original chat. Agent Trace can
+dispatch a brief into a new thread when both accounts use separate local T3
+environments and the checkout is registered in both.
+
+Ask **“Extract a handoff from this thread”** to get the brief by itself. It
+includes the goal, decisions, checkout state, checks, blockers, and the next
+action. The [agent instructions](AGENTS.md#continue-a-t3-chat-on-another-codex-account)
+describe the account and checkout checks for both directions.
+
 ## Share a PR checkout between Codex accounts
 
 Keep the main checkout for setup and baseline checks. Use one Git checkout per PR branch and register its exact root as a project in both T3 environments. Use `git worktree list` to locate a checkout you already have.
