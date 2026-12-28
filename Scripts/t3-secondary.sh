@@ -3,46 +3,46 @@ set -eu
 
 t3_home="$HOME/.t3-secondary"
 codex_home="$HOME/.codex_secondary"
-# Both accounts discover user-installed skills through the same directory.
-share_skills() (
+# Share setup paths explicitly. Other paths may contain credentials or live state.
+share_setup() (
     umask 077
-    primary_skills="$HOME/.codex/skills"
-    secondary_skills="$codex_home/skills"
-    mkdir -p "$codex_home" "$primary_skills"
+    primary="$HOME/.codex"
+    mkdir -p "$codex_home" "$primary/skills" "$primary/rules"
 
-    if [ -L "$secondary_skills" ] && [ "$secondary_skills" -ef "$primary_skills" ]; then
-        exit 0
-    fi
-
-    lock="$codex_home/.share-skills.lock"
+    lock="$codex_home/.share-setup.lock"
     mkdir "$lock" || exit 1
     trap 'rmdir "$lock"' EXIT
     trap 'exit 1' HUP INT TERM
 
-    if [ -L "$secondary_skills" ] && [ "$secondary_skills" -ef "$primary_skills" ]; then
-        exit 0
-    fi
-    if [ -L "$secondary_skills" ] || { [ -e "$secondary_skills" ] && [ ! -d "$secondary_skills" ]; }; then
-        printf 'Unexpected skills path: %s\n' "$secondary_skills" >&2
-        exit 1
-    fi
-    if [ "$primary_skills" -ef "$secondary_skills" ]; then
-        printf 'Primary skills resolve to the secondary directory: %s\n' "$secondary_skills" >&2
-        exit 1
-    fi
-
-    if [ -d "$secondary_skills" ]; then
-        backup=$(mktemp -d "$codex_home/skills-backup.XXXXXXXX")
-        mv "$secondary_skills" "$backup/"
-        printf 'Previous secondary skills saved at %s/skills\n' "$backup" >&2
-    fi
-    ln -s "$primary_skills" "$codex_home/"
+    backup=
+    for source in "$primary/skills" "$primary/rules" "$primary/config.toml" \
+        "$primary/hooks.json" "$primary/keybindings.json" "$primary"/*.md "$primary"/.AGENTS.md; do
+        [ -e "$source" ] || continue
+        destination="$codex_home/${source##*/}"
+        if [ -L "$destination" ] && [ "$destination" -ef "$source" ]; then
+            continue
+        fi
+        if [ -L "$destination" ] || [ "$source" -ef "$destination" ]; then
+            printf 'Unexpected shared setup path: %s\n' "$destination" >&2
+            exit 1
+        fi
+        if [ -e "$destination" ]; then
+            if [ -z "$backup" ]; then
+                backup=$(mktemp -d "$codex_home/setup-backup.XXXXXXXX")
+                printf 'Previous secondary setup saved at %s\n' "$backup" >&2
+            fi
+            mv "$destination" "$backup/"
+        fi
+        ln -s "$source" "$codex_home/"
+    done
 )
 
-if [ "${1:-serve}" = share-skills ]; then
-    share_skills
-    exit
-fi
+case "${1:-serve}" in
+    share-setup|share-skills)
+        share_setup
+        exit
+        ;;
+esac
 
 t3_cli=${AGENT_TRACE_T3_CLI:-$(command -v t3 || true)}
 if [ -z "$t3_cli" ]; then
@@ -62,7 +62,7 @@ case "${1:-serve}" in
             printf '%s\n' 'Sign in to the secondary Codex home with file-based credential storage first.' >&2
             exit 1
         fi
-        share_skills
+        share_setup
         umask 077
         mkdir -p "$t3_home/userdata"
         settings="$t3_home/userdata/settings.json"
@@ -86,7 +86,7 @@ JSON
             --host 127.0.0.1 --port 38471 --no-browser
         ;;
     *)
-        printf '%s\n' 'Usage: t3-secondary.sh [serve|pair|share-skills]' >&2
+        printf '%s\n' 'Usage: t3-secondary.sh [serve|pair|share-setup]' >&2
         exit 2
         ;;
 esac

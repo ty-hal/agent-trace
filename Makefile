@@ -37,7 +37,7 @@ start: build
 	open "$(APP)"
 
 test:
-	./Scripts/check-secondary-skills.sh
+	./Scripts/check-secondary-setup.sh
 	swift test --disable-xctest $(SWIFT_TEST_FLAGS)
 
 check: build test
