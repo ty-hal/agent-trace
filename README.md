@@ -94,6 +94,8 @@ From this repo, start the loopback-only secondary environment and leave it runni
 ./Scripts/t3-secondary.sh
 ```
 
+The launcher links `~/.codex_secondary/skills` to `~/.codex/skills`. Both accounts see additions, updates, and removals in that directory. On the first run, an existing secondary skills directory is saved under `~/.codex_secondary/skills-backup.*/skills`. To apply the link while T3 is already running, use `./Scripts/t3-secondary.sh share-skills`, then start a fresh Codex session to reload the available skills.
+
 In another terminal, run `./Scripts/t3-secondary.sh pair` and open the T3 desktop pairing link. Add each project you want to use once, either in the paired environment in T3 Code or with:
 
 ```sh
