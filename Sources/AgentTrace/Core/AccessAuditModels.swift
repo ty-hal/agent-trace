@@ -60,4 +60,5 @@ struct RevokeBackup: Identifiable, Sendable {
     let fileURL: URL
     let backupURL: URL
     let timestamp: Date
+    var postEditDigest: Data? = nil
 }

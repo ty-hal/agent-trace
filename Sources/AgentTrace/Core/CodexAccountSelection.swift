@@ -169,12 +169,24 @@ enum CodexAccountSelection {
         }
     }
 
-    private static var t3UserData: URL {
-        let home = ProcessInfo.processInfo.environment["T3CODE_HOME"]
-            .map { URL(fileURLWithPath: $0) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".t3")
-        return home.appendingPathComponent("userdata")
+    static func primaryT3Home(environment: [String: String] = ProcessInfo.processInfo.environment) -> URL {
+        let fallback = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".t3")
+        guard let path = (environment["AGENT_TRACE_PRIMARY_T3_HOME"] ?? environment["T3CODE_HOME"])?.nonBlank,
+              path.hasPrefix("/") else { return fallback }
+        let candidate = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        return candidate.path == secondaryT3Home.resolvingSymlinksInPath().path ? fallback : candidate
     }
+
+    static func primaryEnvironment(for provider: String, target: ContinuationTarget) -> String? {
+        guard provider == primaryID else { return nil }
+        switch target {
+        case .t3Thread, .t3NewThread, .sameThreadAs:
+            return T3CodeSessionSource.loadEnvironmentID(forDatabasePath: SharedCheckout.database(for: provider))
+        default: return nil
+        }
+    }
+
+    private static var t3UserData: URL { primaryT3Home().appendingPathComponent("userdata") }
 
     static func home(for providerID: String) -> URL? {
         switch providerID {

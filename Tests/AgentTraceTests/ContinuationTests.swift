@@ -367,7 +367,7 @@ struct ContinuationTests {
         try script.write(to: cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
         let runner = DefaultContinuationRunner(t3Executable: { cli.path }, t3Token: { "primary-token" },
-            codexT3Instances: { _ in ["codex"] }, secondaryT3Binding: { _, _ in ("env-b", "login-b") })
+            codexT3Instances: { _ in ["codex"] }, secondaryT3Binding: { _, _ in ("env-b", "login-b") }, questionState: { _, _ in false })
         func job(_ target: ContinuationTarget, environment: String?) -> ScheduledContinuation {
             ScheduledContinuation(providerID: "codex-secondary", codexIdentity: "login-b",
                 t3EnvironmentID: environment, target: target, sessionTitle: "Secondary", prompt: "Hello")
@@ -479,12 +479,12 @@ struct ContinuationTests {
         let cli = directory.appendingPathComponent("t3")
         let script = """
         #!/bin/sh
-        [ "$#" = 4 ] && [ "$1" = thread ] && [ "$2" = send ] && [ "$3" = t-3 ] && [ "$4" = - ] || exit 1
+        [ "$#" = 5 ] && [ "$5" = --json ] && [ "$1" = thread ] && [ "$2" = send ] && [ "$3" = t-3 ] && [ "$4" = - ] || exit 1
         cat > "$0.prompt"
         """
         try script.write(to: cli, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
-        let runner = DefaultContinuationRunner(t3Executable: { cli.path }, t3Token: { "  " })
+        let runner = DefaultContinuationRunner(t3Executable: { cli.path }, t3Token: { "  " }, questionState: { _, _ in false })
         let store = ContinuationStore(storageURL: url, runner: runner)
         let reset = Date(timeIntervalSince1970: 1_800_000_000)
         let prompt = "--continue\nReview 'Gemini' & $PATH"
@@ -534,11 +534,9 @@ struct ContinuationTests {
             var dispatched: [ScheduledContinuation] = []
 
             func send(_ continuation: ScheduledContinuation) async throws -> ContinuationDispatchResult {
-                lock.lock()
-                dispatched.append(continuation)
-                lock.unlock()
+                lock.withLock { dispatched.append(continuation) }
                 if case .t3NewThread = continuation.target {
-                    return ContinuationDispatchResult(threadID: "new-thread-99")
+                    return ContinuationDispatchResult(threadID: "new-thread-99", runID: "run-99")
                 }
                 return ContinuationDispatchResult(threadID: ContinuationPolicy.threadIDFromTarget(continuation.target))
             }
@@ -586,15 +584,28 @@ struct ContinuationTests {
         await store.evaluateDue(now: t0.addingTimeInterval(10), sessionsOverride: [working])
         #expect(runner.dispatched.count == 1)
 
-        // Thread completed: step 2 resolves .sameThreadAs -> .t3Thread(id: "new-thread-99") and fires!
+        // An unrelated completion cannot release this dependency.
+
         let completed = AgentSession(
             id: "new-thread-99", providerID: "codex", model: nil, projectID: "proj-1",
             projectName: "agent-trace", title: "Step 1", state: .completed,
             startedAt: t0, updatedAt: t0.addingTimeInterval(20), openURL: nil, isSubagent: false
         )
         await store.evaluateDue(now: t0.addingTimeInterval(25), sessionsOverride: [completed])
+        #expect(runner.dispatched.count == 1)
+        var saved = store.items
+        guard saved.first?.attempts.first?.runID == "run-99" else {
+            Issue.record("Expected exact receipt")
+            return
+        }
+        saved[0].attempts[0].outcome = "completed"
+        saved[0].attempts[0].endedAt = t0.addingTimeInterval(20)
+        saved[0].checkoutRunID = nil
+        ContinuationStore.save(saved, to: url)
+        store.reloadFromDisk()
+        await store.evaluateDue(now: t0.addingTimeInterval(31), sessionsOverride: [])
         #expect(runner.dispatched.count == 2)
-        if case let .t3Thread(id) = runner.dispatched[1].target {
+        if case let .t3Thread(id) = runner.dispatched.last?.target {
             #expect(id == "new-thread-99")
         } else {
             Issue.record("Expected resolved .t3Thread target for step 2")

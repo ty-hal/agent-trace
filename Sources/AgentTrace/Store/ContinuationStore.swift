@@ -2,13 +2,16 @@ import Foundation
 
 @MainActor
 final class ContinuationStore {
-    static let shared = ContinuationStore()
+    static let shared = ContinuationStore(dispatchPaused: { AppSettings.shared.unattendedDispatchPaused })
 
     static let didChangeNotification = Notification.Name("AgentTraceContinuationStoreDidChange")
     nonisolated static let distributedDidChangeNotification = Notification.Name("com.agenttrace.continuationsDidChange")
 
     private(set) var items: [ScheduledContinuation] = []
 
+    private var persisted: [ScheduledContinuation] = []
+    private(set) var persistenceError: String?
+    private let dispatchPaused: @MainActor () -> Bool
     private let storageURL: URL
     private let runner: any ContinuationRunner
     private let checkoutDatabase: (String) -> String
@@ -23,22 +26,29 @@ final class ContinuationStore {
     private let pollInterval: TimeInterval = 30
 
     init(
+        dispatchPaused: @escaping @MainActor () -> Bool = { false },
         storageURL: URL = ContinuationStore.defaultStorageURL(),
         runner: any ContinuationRunner = DefaultContinuationRunner(),
         checkoutDatabase: @escaping (String) -> String = SharedCheckout.database(for:)
     ) {
+        self.dispatchPaused = dispatchPaused
         self.storageURL = storageURL
         self.runner = runner
         self.checkoutDatabase = checkoutDatabase
-        self.items = Self.load(from: storageURL)
+        do {
+            persisted = try QueuePersistence.read(url: storageURL)
+            items = persisted
+        } catch { persistenceError = error.localizedDescription }
     }
 
     nonisolated static func defaultStorageURL() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support")
-        return appSupport
-            .appendingPathComponent("AgentTrace", isDirectory: true)
-            .appendingPathComponent("continuations.json")
+        let folder = appSupport.appendingPathComponent("AgentTrace", isDirectory: true)
+        let db = folder.appendingPathComponent("continuations.sqlite")
+        let legacy = folder.appendingPathComponent("continuations.json")
+        return FileManager.default.fileExists(atPath: db.path) || !FileManager.default.fileExists(atPath: legacy.path)
+            ? db : legacy
     }
 
     var pendingItems: [ScheduledContinuation] {
@@ -123,7 +133,15 @@ final class ContinuationStore {
     }
 
     func reloadFromDisk() {
-        items = Self.load(from: storageURL)
+        do {
+            persisted = try QueuePersistence.read(url: storageURL)
+            items = persisted
+            persistenceError = nil
+        } catch {
+            persistenceError = error.localizedDescription
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+            return
+        }
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         rescheduleTimer()
         Task { await evaluateDue() }
@@ -152,7 +170,7 @@ final class ContinuationStore {
         let entry = ScheduledContinuation(
             providerID: providerID,
             codexIdentity: binding?.identity ?? CodexAccountSelection.identityKey(for: providerID),
-            t3EnvironmentID: binding?.id,
+            t3EnvironmentID: binding?.id ?? CodexAccountSelection.primaryEnvironment(for: providerID, target: target),
             target: target,
             sessionTitle: sessionTitle,
             prompt: prompt,
@@ -168,6 +186,24 @@ final class ContinuationStore {
         persistAndNotify()
         rescheduleTimer()
         return entry
+    }
+
+    func saveRecovery(_ item: ScheduledContinuation) throws {
+        guard let source = item.recoverySource else { throw ScheduleCLI.invalid("Missing recovery source.") }
+        var next = items
+        guard !next.contains(where: { $0.recoverySource?.run == source.run && $0.status != .cancelled }) else {
+            throw ScheduleCLI.invalid("This run already has a recovery schedule.")
+        }
+        for index in next.indices where next[index].providerID == source.provider && next[index].status == .pending
+            && (next[index].resolvedThreadID ?? ContinuationPolicy.threadIDFromTarget(next[index].target)) == source.thread {
+            next[index].isPaused = true
+        }
+        next.append(item)
+        try commit(next)
+        items = next
+        notifyChange()
+        rescheduleTimer()
+        Task { await evaluateDue() }
     }
 
     func saveScheduledMessages(_ entries: [ScheduledContinuation], editing id: UUID?) throws {
@@ -189,6 +225,9 @@ final class ContinuationStore {
             }
             let current = items[index]
             guard current.holdsCheckout != true else { throw ScheduleEditError.checkoutInUse }
+            guard current.recoverySource == nil else { throw ScheduleCLI.invalid("Cancel this recovery and prepare a new reviewed brief.") }
+            edited.attempts = current.attempts
+            edited.requestFingerprint = current.requestFingerprint
             edited.lastSentAt = current.lastSentAt
             edited.sentCount = current.sentCount
             edited.dispatchedAt = current.dispatchedAt
@@ -199,7 +238,7 @@ final class ContinuationStore {
         } else {
             updated.append(contentsOf: entries)
         }
-        try Self.write(updated, to: storageURL)
+        try commit(updated)
         items = updated
         notifyChange()
         rescheduleTimer()
@@ -272,34 +311,51 @@ final class ContinuationStore {
         sessionsOverride: [AgentSession]? = nil,
         usageProvider: ((String) -> ProviderUsage?)? = nil
     ) async {
-        guard !isEvaluating else { return }
+        guard !isEvaluating, persistenceError == nil else { return }
         isEvaluating = true
         defer { isEvaluating = false }
 
+        let monitored = Set(items.filter {
+            $0.status == .pending && !$0.isPaused && ($0.trigger.requiresQuota || $0.repeatOnReset)
+        }.map(\.providerID))
+        usageStore?.monitorSchedules(monitored, now: now)
         let resolveUsage: (String) -> ProviderUsage? = usageProvider ?? { [weak self] providerID in
-            guard let store = self?.usageStore,
-                  let provider = store.providers.first(where: { $0.id == providerID })
-            else { return nil }
-            return store.state(for: provider).displayedUsage
+            self?.usageStore?.schedulingUsage(providerID, now: now)
         }
         var settled = false
         for index in items.indices {
             let item = items[index]
+            if item.repeatOnReset, item.status == .pending, item.checkoutRunID == nil,
+               let first = item.attempts.first, now.timeIntervalSince(first.acceptedAt) >= QuotaPolicy.retryLifetime {
+                items[index].status = .failed("Quota retry window expired. Review before continuing.")
+                items[index].completedAt = now
+                settled = true
+                continue
+            }
             if let runID = item.checkoutRunID {
                 let db = checkoutDatabase(item.providerID)
-                let environmentID = item.sharedCheckout?.environmentID ?? item.t3EnvironmentID
+                let environmentID = item.attempts.last?.environmentID ?? item.sharedCheckout?.environmentID ?? item.t3EnvironmentID
                 guard environmentID == nil || T3CodeSessionSource.loadEnvironmentID(forDatabasePath: db) == environmentID,
                       let outcome = T3CodeSessionSource.scheduledRunOutcome(dbPath: db, runID: runID) else { continue }
+                if let last = item.attempts.indices.last, item.attempts[last].runID == runID {
+                    let raw = T3CodeSessionSource.lookup(dbPath: db, sql:
+                        "SELECT completed_at FROM orchestration_v2_projection_runs WHERE run_id=?", id: runID)
+                    items[index].attempts[last].outcome = outcome
+                    items[index].attempts[last].endedAt = ISO8601Timestamp.date(from: raw) ?? now
+                }
                 items[index].holdsCheckout = nil
                 items[index].checkoutRunID = nil
                 settled = true
                 guard item.repeatOnReset, item.status == .pending else { continue }
                 if outcome == "usage_limit" {
                     let usage = resolveUsage(item.providerID)
-                    let nextReset = [usage?.fiveHour?.resetsAt, usage?.weekly?.resetsAt, usage?.monthly?.resetsAt]
-                        .compactMap { $0 }
-                        .filter { $0 > now }
-                        .min() ?? now.addingTimeInterval(5 * 60 * 60)
+                    guard item.sentCount < QuotaPolicy.retryLimit,
+                          now.timeIntervalSince(item.attempts.first?.acceptedAt ?? now) < QuotaPolicy.retryLifetime else {
+                        items[index].status = .failed("Quota retry limit reached. Review this run before continuing.")
+                        items[index].completedAt = now
+                        continue
+                    }
+                    let nextReset = QuotaPolicy.retryDate(usage, model: item.model, now: now)
                     items[index].scheduledFor = nextReset
                     items[index].trigger = .onQuotaReset(resetsAt: nextReset, bufferSeconds: item.bufferSeconds)
                     items[index].quotaRetryConfirmed = true
@@ -334,11 +390,12 @@ final class ContinuationStore {
         guard !dueIDs.isEmpty else { return }
 
         for id in dueIDs {
+            guard !dispatchPaused() else { return }
             guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { continue }
             let item = items[index]
             guard ContinuationPolicy.isReady(item, now: now, usage: resolveUsage(item.providerID),
                                              allItems: items, sessions: sessions) else { continue }
-            await dispatchItem(at: index, now: now)
+            await dispatchItem(at: index, now: now, automatic: true)
         }
         rescheduleTimer()
     }
@@ -369,7 +426,8 @@ final class ContinuationStore {
 
     private func dispatchItem(
         at index: Int,
-        now: Date
+        now: Date,
+        automatic: Bool = false
     ) async {
         let id = items[index].id
         var itemToSend = items[index]
@@ -437,9 +495,15 @@ final class ContinuationStore {
            items.contains(where: { $0.holdsCheckout == true && $0.sharedCheckout?.path == checkout.path }) {
             return
         }
+        // Preparing a runtime yields the main actor. An edit to this message or
+        // its parent invalidates the resolved destination and prepared prompt.
+        let preparedQueue = items
         do {
             try await runner.prepare(itemToSend)
+            guard items == preparedQueue else { return }
+            if automatic && dispatchPaused() { return }
         } catch {
+            guard items == preparedQueue else { return }
             guard let index = items.firstIndex(where: { $0.id == id && $0.status == .pending }) else { return }
             items[index].status = .failed(error.localizedDescription)
             items[index].completedAt = now
@@ -453,6 +517,7 @@ final class ContinuationStore {
                 return
             }
             do {
+                try itemToSend.recoverySource?.validate(path: checkout.path, databases: RecoverySource.databases)
                 try checkout.validate(target: itemToSend.target, db: checkoutDatabase(itemToSend.providerID))
             } catch {
                 items[index].isPaused = true
@@ -465,11 +530,16 @@ final class ContinuationStore {
         }
         items[index].checkoutIssue = nil
         items[index].status = .running
+        let database = checkoutDatabase(itemToSend.providerID)
+        items[index].claim = DispatchClaim(environmentID: itemToSend.t3EnvironmentID ??
+            T3CodeSessionSource.loadEnvironmentID(forDatabasePath: database),
+            target: itemToSend.target, startedAt: Date())
         do {
             // Record the claim before calling T3 so an unknown receipt survives a restart.
-            try Self.write(items, to: storageURL)
+            try commit(items)
             notifyChange()
         } catch {
+            items[index].claim = nil
             items[index].holdsCheckout = nil
             items[index].status = .failed("Could not save dispatch state: \(error.localizedDescription)")
             persistAndNotify()
@@ -480,14 +550,18 @@ final class ContinuationStore {
             let result = try await runner.send(itemToSend)
             if let doneIndex = items.firstIndex(where: { $0.id == id }) {
                 let guarded = items[doneIndex].holdsCheckout == true
-                if guarded && result.runID == nil {
+                if (guarded || items[doneIndex].repeatOnReset) && result.runID == nil {
                     items[doneIndex].status = .failed("T3 did not return a run ID. Verify the turn in T3 before releasing the checkout.")
                     persistAndNotify()
                     return
                 }
-                if guarded || items[doneIndex].repeatOnReset {
-                    items[doneIndex].checkoutRunID = result.runID
-                }
+                items[doneIndex].claim = nil
+                items[doneIndex].checkoutRunID = result.runID
+                let db = checkoutDatabase(itemToSend.providerID)
+                items[doneIndex].attempts.append(DispatchReceipt(
+                    environmentID: itemToSend.t3EnvironmentID ?? T3CodeSessionSource.loadEnvironmentID(forDatabasePath: db),
+                    threadID: result.threadID ?? ContinuationPolicy.threadIDFromTarget(itemToSend.target),
+                    runID: result.runID, acceptedAt: now))
                 items[doneIndex].dispatchedAt = now
                 items[doneIndex].lastSentAt = now
                 items[doneIndex].sentCount += 1
@@ -500,6 +574,14 @@ final class ContinuationStore {
                     items[doneIndex].status = .sent
                     items[doneIndex].completedAt = now
                 }
+            }
+        } catch let hold as QuestionHold {
+            if let held = items.firstIndex(where: { $0.id == id }) {
+                items[held].claim = nil
+                items[held].status = .pending
+                items[held].isPaused = true
+                items[held].holdsCheckout = nil
+                items[held].checkoutIssue = hold.localizedDescription
             }
         } catch {
             if let failIndex = items.firstIndex(where: { $0.id == id }) {
@@ -521,16 +603,10 @@ final class ContinuationStore {
         let hasDependencyWait = activePending.contains { $0.trigger.parentID != nil }
             || items.contains { $0.checkoutRunID != nil }
 
-        let now = Date()
-        let earliestDelay = nextDates.map { max(1, $0.timeIntervalSince(now)) }.min()
-        let delay = earliestDelay ?? (hasDependencyWait ? pollInterval : pollInterval)
-
+        let delay = QuotaPolicy.nextDelay(dates: nextDates, polling: hasDependencyWait,
+                                          now: Date(), fallback: pollInterval)
         let source = DispatchSource.makeTimerSource(queue: .main)
-        if !hasDependencyWait, let earliestDelay, earliestDelay > pollInterval {
-            source.schedule(deadline: .now() + earliestDelay, leeway: .seconds(2))
-        } else {
-            source.schedule(deadline: .now() + min(delay, pollInterval), repeating: pollInterval, leeway: .seconds(2))
-        }
+        source.schedule(deadline: .now() + delay, leeway: .seconds(2))
         source.setEventHandler { [weak self] in
             Task { @MainActor in
                 await self?.evaluateDue()
@@ -541,13 +617,26 @@ final class ContinuationStore {
         timer = source
     }
 
+    private func commit(_ updated: [ScheduledContinuation]) throws {
+        try QueuePersistence.compareAndSwap(expected: persisted, updated: updated, url: storageURL)
+        persisted = updated
+        persistenceError = nil
+    }
+
     private func persistAndNotify() {
-        Self.save(items, to: storageURL)
+        do { try commit(items) }
+        catch {
+            items = persisted
+            persistenceError = error.localizedDescription
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+            return
+        }
         notifyChange()
     }
 
     private func notifyChange() {
         NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        guard storageURL == Self.defaultStorageURL() else { return }
         DistributedNotificationCenter.default().postNotificationName(
             Self.distributedDidChangeNotification,
             object: nil,
@@ -561,6 +650,7 @@ final class ContinuationStore {
     }
 
     nonisolated static func read(from url: URL) throws -> [ScheduledContinuation] {
+        if url.pathExtension == "sqlite" { return try ScheduleDatabase.read(url) }
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -579,6 +669,10 @@ final class ContinuationStore {
     nonisolated static func write(_ items: [ScheduledContinuation], to url: URL) throws {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if url.pathExtension == "sqlite" {
+            try ScheduleDatabase.write(items, to: url)
+            return
+        }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

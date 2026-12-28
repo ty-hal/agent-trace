@@ -3,12 +3,28 @@ import AppKit
 @main
 @MainActor
 final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, NSWindowDelegate {
+    private var dispatcherLease: DispatcherLease?
     private var statusItem: NSStatusItem?
     private var popover: NSPopover?
     private var settingsWindow: NSWindow?
     private var observers: [NSObjectProtocol] = []
 
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--recovery" {
+            let args = Array(CommandLine.arguments.dropFirst(2))
+            guard args.count == 3, ["codex", "codex-secondary"].contains(args[0]) else {
+                fputs("Usage: AgentTrace --recovery <source-provider> <thread-id> <run-id>\n", stderr)
+                exit(2)
+            }
+            do {
+                let preview = try RecoveryPreview.prepare(provider: args[0], thread: args[1], run: args[2])
+                print(preview.brief)
+                return
+            } catch {
+                fputs("AgentTrace: \(error.localizedDescription)\n", stderr)
+                exit(1)
+            }
+        }
         if UsageCLI.runIfRequested() { return }
         if ScheduleCLI.runIfRequested() { return }
         let app = NSApplication.shared
@@ -22,6 +38,19 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
         setupMainMenu()
         if CaptureSuite.runIfRequested() { return }
 
+        do {
+            dispatcherLease = try DispatcherLease(directory: ContinuationStore.defaultStorageURL().deletingLastPathComponent())
+            guard dispatcherLease != nil else {
+                NSLog("Another Agent Trace instance already owns scheduled dispatch.")
+                NSApp.terminate(nil)
+                return
+            }
+        } catch {
+            NSAlert(error: error).runModal()
+            NSApp.terminate(nil)
+            return
+        }
+
         setupStatusItem()
         observeState()
         updateMenuBarImage()
@@ -31,11 +60,11 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
         }
         SessionStore.shared.start { sessions in
             SessionNotifier.shared.notify(sessions: sessions)
-            SessionAuditLogger.shared.record(
+            Task { await SessionAuditLogger.shared.record(
                 transitions: sessions,
                 sessionStore: SessionStore.shared,
                 usageStore: UsageStore.shared
-            )
+            ) }
         }
         NotificationCenter.default.addObserver(
             forName: SessionStore.didChangeNotification,
@@ -195,7 +224,8 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
         }
 
         let controller = SettingsViewController()
-        let window = SettingsNSWindow(contentViewController: controller)
+        let window = SettingsNSWindow(contentViewController: Self.settingsContent(controller,
+            availableHeight: NSScreen.main?.visibleFrame.height ?? 800))
         window.title = "Agent Trace Settings"
         window.styleMask = [.titled, .closable]
         window.isReleasedWhenClosed = false
@@ -204,6 +234,26 @@ final class AgentTraceApp: NSObject, NSApplicationDelegate, NSPopoverDelegate, N
         settingsWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    static func settingsContent(_ controller: SettingsViewController, availableHeight: CGFloat) -> NSViewController {
+        let content = controller.view
+        let size = content.fittingSize
+        let height = max(240, availableHeight - 60)
+        guard size.height > height else { return controller }
+
+        let container = NSViewController()
+        container.addChild(controller)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: size.width, height: height))
+        scroll.hasVerticalScroller = true
+        scroll.scrollerStyle = .overlay
+        scroll.drawsBackground = false
+        content.frame = NSRect(origin: .zero, size: size)
+        scroll.documentView = content
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: size.height - height))
+        container.view = scroll
+        container.preferredContentSize = scroll.frame.size
+        return container
     }
 
     func windowWillClose(_ notification: Notification) {

@@ -13,6 +13,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
     private let customRow = NSStackView()
     private let customLabel = NSTextField(labelWithString: "")
     private let customStepper = NSStepper()
+    private let pauseDispatchSwitch = NSSwitch()
     private let countdownSwitch = NSSwitch()
     private let sessionMonitoringSwitch = NSSwitch()
     private let sessionNotificationsSwitch = NSSwitch()
@@ -87,6 +88,11 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
         ])
 
         // Sessions section
+        pauseDispatchSwitch.state = settings.unattendedDispatchPaused ? .on : .off
+        pauseDispatchSwitch.target = self
+        pauseDispatchSwitch.action = #selector(handlePauseDispatch)
+        pauseDispatchSwitch.toolTip = "Hold automatic messages. Active runs continue and Run Now remains available."
+
         sessionMonitoringSwitch.state = settings.sessionMonitoringEnabled ? .on : .off
         sessionMonitoringSwitch.target = self
         sessionMonitoringSwitch.action = #selector(handleSessionMonitoringToggle)
@@ -111,7 +117,9 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
         auditStatusLabel.textColor = .secondaryLabelColor
         auditStatusLabel.lineBreakMode = .byTruncatingMiddle
         auditStatusLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        auditStatusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         auditStatusLabel.stringValue = auditSummaryText()
+        auditStatusLabel.toolTip = auditStatusLabel.stringValue
 
         let revealAuditButton = NSButton(title: "Reveal Log", target: self, action: #selector(handleRevealAuditLog))
         revealAuditButton.bezelStyle = .rounded
@@ -126,6 +134,7 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
         auditStatusRow.translatesAutoresizingMaskIntoConstraints = false
 
         let sessionsSection = makeSection(title: "Sessions", rows: [
+            makeRow(title: "Pause scheduled sends", control: pauseDispatchSwitch),
             makeRow(title: "Monitor T3 Code sessions", control: sessionMonitoringSwitch),
             makeRow(title: "Notify on completion / attention", control: sessionNotificationsSwitch),
             makeRow(title: "Record session audit log", control: sessionAuditLogSwitch),
@@ -314,6 +323,13 @@ final class SettingsViewController: NSViewController, NSTextFieldDelegate {
         let minutes = customStepper.integerValue
         settings.refreshIntervalMinutes = minutes
         customLabel.stringValue = "Every \(intervalLabel(minutes))"
+    }
+
+    @objc private func handlePauseDispatch() {
+        settings.unattendedDispatchPaused = pauseDispatchSwitch.state == .on
+        if !settings.unattendedDispatchPaused {
+            Task { await ContinuationStore.shared.evaluateDue() }
+        }
     }
 
     @objc private func handleCountdownToggle() {

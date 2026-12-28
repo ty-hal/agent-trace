@@ -10,17 +10,23 @@ final class UsageStore {
     private(set) var states: [String: ProviderState] = [:]
     var lastUpdated: Date? { observedAt.values.max() }
     private(set) var lastAttempted: Date?
+    private var scheduledProviders = Set<String>()
     private var observedAt: [String: Date] = [:]
     private(set) var isRefreshing = false
 
-    let providers = ProviderRegistry.all
+    let providers: [any UsageProvider]
+    private let visible: (any UsageProvider) -> Bool
+    private var sleepGeneration = 0
 
     private var timer: DispatchSourceTimer?
     private var isPausedForSleep = false
     private let minimumRefreshInterval: TimeInterval = 30
     private var observers: [NSObjectProtocol] = []
 
-    init() {
+    init(providers: [any UsageProvider] = ProviderRegistry.all,
+         visible: ((any UsageProvider) -> Bool)? = nil) {
+        self.providers = providers
+        self.visible = visible ?? { AppSettings.shared.isVisible($0) }
         for provider in providers { states[provider.id] = .loading }
     }
 
@@ -73,9 +79,11 @@ final class UsageStore {
         }
     }
 
-    private func pauseForSleep() {
+    func pauseForSleep() {
         guard !isPausedForSleep else { return }
         isPausedForSleep = true
+        sleepGeneration += 1
+        observedAt.removeAll()
         timer?.cancel()
         timer = nil
     }
@@ -104,17 +112,31 @@ final class UsageStore {
         timer = source
     }
 
+    func schedulingUsage(_ id: String, now: Date) -> ProviderUsage? {
+        QuotaPolicy.usable(states[id], observed: observedAt[id], now: now)
+    }
+
+    func monitorSchedules(_ ids: Set<String>, now: Date) {
+        scheduledProviders = ids
+        guard !isRefreshing, ids.contains(where: { schedulingUsage($0, now: now) == nil }),
+              lastAttempted.map({ now.timeIntervalSince($0) >= minimumRefreshInterval }) ?? true else { return }
+        Task { await refresh(only: ids) }
+    }
+
     /// Non-forced refreshes are throttled to stay under Anthropic's rate limit.
-    func refresh(force: Bool = false) async {
-        guard !isRefreshing else { return }
+    func refresh(force: Bool = false, only ids: Set<String>? = nil) async {
+        guard !isRefreshing, !isPausedForSleep || (ids != nil && !scheduledProviders.isEmpty) else { return }
         if !force, let last = lastAttempted, Date().timeIntervalSince(last) < minimumRefreshInterval {
             return
         }
-        let activeProviders = providers.filter { AppSettings.shared.isVisible($0) }
+        let activeProviders = providers.filter { provider in
+            ids?.contains(provider.id) ?? (visible(provider) || scheduledProviders.contains(provider.id))
+        }
         guard !activeProviders.isEmpty else {
-            notifyChanged()
+            if ids == nil { notifyChanged() }
             return
         }
+        let generation = sleepGeneration
         isRefreshing = true
         notifyChanged()
         defer {
@@ -135,19 +157,23 @@ final class UsageStore {
                 }
             }
             for await (id, state, scope) in group {
+                guard generation == sleepGeneration else { continue }
                 if case let .failed(message) = state {
                     states[id] = states[id]?.afterFailure(
                         message, credentialScope: scope, observedAt: observedAt[id]
                     ) ?? state
                     if case .failed = states[id] { observedAt[id] = nil }
                 } else {
-                    observedAt[id] = Date()
+                    let timestamp = Date()
+                    observedAt[id] = timestamp
+                    ScheduleDoctor.recordObservation(provider: id, at: timestamp)
                     states[id] = state
                 }
             }
         }
+        guard generation == sleepGeneration else { return }
         lastAttempted = Date()
-        UsageCLI.writeCachedSummary(store: self, settings: AppSettings.shared)
+        if self === UsageStore.shared { UsageCLI.writeCachedSummary(store: self, settings: AppSettings.shared) }
     }
 
     func state(for provider: any UsageProvider) -> ProviderState {

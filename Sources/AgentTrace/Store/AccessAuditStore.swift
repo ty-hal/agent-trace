@@ -1,6 +1,8 @@
+import CryptoKit
 import Foundation
 
 enum AccessAuditError: LocalizedError {
+    case changedSinceRevoke
     case notRevocable
     case invalidJSONStructure(String)
     case invalidTOMLStructure(String)
@@ -8,6 +10,8 @@ enum AccessAuditError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .changedSinceRevoke:
+            return "The file changed after revocation. Undo would overwrite newer edits."
         case .notRevocable:
             return "This access grant cannot be automatically revoked."
         case .invalidJSONStructure(let detail):
@@ -121,12 +125,17 @@ final class AccessAuditStore {
         }
 
         let fm = FileManager.default
-        try fm.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
+        guard (try grant.fileURL.resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink != true else {
+            throw AccessAuditError.notRevocable
+        }
+        try fm.createDirectory(at: backupDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: backupDirectory.path)
 
         let timestamp = Self.backupTimestampString(from: Date())
         let safeName = grant.fileURL.lastPathComponent.replacingOccurrences(of: "/", with: "_")
         let backupURL = backupDirectory.appendingPathComponent("\(timestamp)-\(UUID().uuidString.prefix(8))-\(safeName)")
         try fm.copyItem(at: grant.fileURL, to: backupURL)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: backupURL.path)
 
         switch action {
         case let .removeJSONArrayEntry(fileURL, keyPath, value):
@@ -148,19 +157,25 @@ final class AccessAuditStore {
             grantTitle: grant.title,
             fileURL: grant.fileURL,
             backupURL: backupURL,
-            timestamp: Date()
+            timestamp: Date(),
+            postEditDigest: Data(SHA256.hash(data: try Data(contentsOf: grant.fileURL)))
         ))
 
         scanNow()
     }
 
     func undoLastRevoke() throws {
-        guard let backup = undoStack.popLast() else { return }
+        guard let backup = undoStack.last else { return }
         guard FileManager.default.fileExists(atPath: backup.backupURL.path) else {
             throw AccessAuditError.backupMissing(backup.backupURL)
         }
+        guard Data(SHA256.hash(data: try Data(contentsOf: backup.fileURL))) == backup.postEditDigest else {
+            throw AccessAuditError.changedSinceRevoke
+        }
         let data = try Data(contentsOf: backup.backupURL)
         try data.write(to: backup.fileURL, options: .atomic)
+        undoStack.removeLast()
+        try? FileManager.default.removeItem(at: backup.backupURL)
         scanNow()
     }
 
@@ -210,6 +225,7 @@ final class AccessAuditStore {
         var results: [AccessGrant] = []
         results.append(contentsOf: auditClaude(homeDir: homeDir))
         results.append(contentsOf: auditCodex(homeDir: homeDir))
+        results.append(contentsOf: auditCodex(homeDir: homeDir, secondary: true))
         results.append(contentsOf: auditOpenCode(homeDir: homeDir))
         results.append(contentsOf: auditGemini(homeDir: homeDir))
         return sortGrants(results)
@@ -329,8 +345,8 @@ final class AccessAuditStore {
         return grants
     }
 
-    nonisolated private static func auditCodex(homeDir: URL) -> [AccessGrant] {
-        let url = homeDir.appendingPathComponent(".codex/config.toml")
+    nonisolated private static func auditCodex(homeDir: URL, secondary: Bool = false) -> [AccessGrant] {
+        let url = homeDir.appendingPathComponent(secondary ? ".codex_secondary/config.toml" : ".codex/config.toml")
         guard let content = try? String(contentsOf: url, encoding: .utf8) else { return [] }
 
         var grants: [AccessGrant] = []
@@ -416,7 +432,8 @@ final class AccessAuditStore {
                             revokeAction: .removeTOMLSection(fileURL: url, sectionHeader: header)
                         ))
                     }
-                default:
+                case .other, .mcpServer: break
+                case .none:
                     if key == "approval_policy" && value == "never" {
                         grants.append(AccessGrant(
                             id: "codex:bypass:approval_policy",
@@ -460,7 +477,12 @@ final class AccessAuditStore {
             ))
         }
 
-        return grants
+        guard secondary else { return grants }
+        return grants.map {
+            AccessGrant(id: "secondary:" + $0.id, tool: $0.tool, kind: $0.kind, risk: $0.risk,
+                        title: "Secondary · " + $0.title, explanation: $0.explanation,
+                        fileURL: $0.fileURL, revokeAction: $0.revokeAction)
+        }
     }
 
     nonisolated private static func auditOpenCode(homeDir: URL) -> [AccessGrant] {
@@ -618,34 +640,45 @@ final class AccessAuditStore {
 
     nonisolated private static func removeTOMLSection(at url: URL, sectionHeader: String) throws {
         let content = try String(contentsOf: url, encoding: .utf8)
+        try validateEditableTOML(content)
         let lines = content.components(separatedBy: "\n")
         var output: [String] = []
         var skipping = false
+        var inProject = false
 
         for line in lines {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("["), trimmed.hasSuffix("]") {
                 let header = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
-                if header == sectionHeader {
+                if sectionHeader.hasPrefix("projects.") {
+                    inProject = header == sectionHeader
+                } else if header == sectionHeader || header.hasPrefix(sectionHeader + ".") {
                     skipping = true
                     continue
                 } else {
                     skipping = false
                 }
             }
+            if inProject, let (key, value) = parseTOMLKeyValue(trimmed),
+               key == "trust_level", value == "trusted" { continue }
             if !skipping {
                 output.append(line)
             }
         }
 
         let updated = output.joined(separator: "\n")
+        guard updated != content else { throw AccessAuditError.notRevocable }
         try Data(updated.utf8).write(to: url, options: .atomic)
     }
 
     nonisolated private static func removeTOMLLine(at url: URL, key: String) throws {
         let content = try String(contentsOf: url, encoding: .utf8)
         let lines = content.components(separatedBy: "\n")
+        try validateEditableTOML(content)
+        var root = true
         let filtered = lines.filter { rawLine in
+            if rawLine.trimmingCharacters(in: .whitespaces).hasPrefix("[") { root = false }
+            guard root else { return true }
             let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
             guard !trimmed.hasPrefix("#"), let (k, _) = parseTOMLKeyValue(trimmed) else {
                 return true
@@ -653,6 +686,20 @@ final class AccessAuditStore {
             return k != key
         }
         let updated = filtered.joined(separator: "\n")
+        guard updated != content else { throw AccessAuditError.notRevocable }
         try Data(updated.utf8).write(to: url, options: .atomic)
+    }
+
+    nonisolated private static func validateEditableTOML(_ content: String) throws {
+        for raw in content.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            guard !line.contains(String(repeating: "\"", count: 3)),
+                  !line.contains(String(repeating: "'", count: 3)),
+                  !line.hasPrefix("[["),
+                  line.hasPrefix("[") ? line.hasSuffix("]") : line.contains("=") else {
+                throw AccessAuditError.invalidTOMLStructure("Complex syntax requires manual editing.")
+            }
+        }
     }
 }

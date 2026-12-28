@@ -12,7 +12,7 @@ APP_INSTALL_DIR ?= $(HOME)/Applications
 
 STANDARDS_PROJECT := AgentTrace
 STANDARDS_CUSTOM_HELP := 1
-include ../make/standards.mk
+-include ../make/standards.mk
 
 .PHONY: setup build start test check capture install clean
 

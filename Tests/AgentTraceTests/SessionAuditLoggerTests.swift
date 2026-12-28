@@ -50,7 +50,7 @@ struct SessionAuditLoggerTests {
 
     @Test("observeActiveSessions captures start snapshot and logs codegraph index, tokens, and metrics")
     @MainActor
-    func logsEfficiencyFieldsAndQuotaDelta() throws {
+    func logsEfficiencyFieldsAndQuotaDelta() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("agent-trace-audit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -122,10 +122,12 @@ struct SessionAuditLoggerTests {
         let usageStore = UsageStore.preview(states: [:], lastUpdated: start)
 
         logger.observeActiveSessions([working], sessionStore: sessionStore, usageStore: usageStore, enabled: true, now: start)
-        logger.record(transitions: [completed], sessionStore: sessionStore, usageStore: usageStore, enabled: true, now: end)
+        await logger.record(transitions: [completed], sessionStore: sessionStore, usageStore: usageStore, enabled: true, now: end)
 
         let data = try Data(contentsOf: logURL)
         let entry = try JSONDecoder().decode(SessionAuditLogger.Entry.self, from: data)
+        #expect(entry.schemaVersion == 2)
+        #expect(entry.runID == "run-1")
         #expect(entry.thinkingMode == "low")
         #expect(entry.hasCodegraphIndex == true)
         #expect(entry.contextTokensUsed == 24_000)

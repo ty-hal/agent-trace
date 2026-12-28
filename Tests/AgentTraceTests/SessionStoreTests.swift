@@ -4,6 +4,21 @@ import Testing
 
 @MainActor
 struct SessionStoreTests {
+    @Test func identicalThreadIDsHaveIndependentTransitions() {
+        var a = sample(id: "same", state: .working, provider: "codex", latestRunID: "r")
+        var b = a
+        a.environmentID = "primary"
+        b.environmentID = "secondary"
+        let store = SessionStore.preview(sessions: [a, b])
+        b = sample(id: "same", state: .completed, provider: "codex", latestRunID: "r")
+        b.environmentID = "secondary"
+        #expect(store.apply([a, b]).isEmpty)
+        b.isStale = true
+        #expect(store.apply([a, b]).isEmpty)
+        b.isStale = false
+        #expect(store.apply([a, b]).map(\.environmentID) == ["secondary"])
+    }
+
     @Test func testInitialLoadDoesNotEmitTransitions() {
         let store = SessionStore.preview(sessions: [])
         let working = sample(id: "a", state: .working, provider: "codex")

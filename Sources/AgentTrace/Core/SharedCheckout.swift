@@ -62,7 +62,7 @@ struct SharedCheckout: Codable, Equatable, Sendable {
         return "\(device):\(inode)"
     }
 
-    private static func git(_ args: [String], at path: String) -> String? {
+    static func git(_ args: [String], at path: String) -> String? {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")

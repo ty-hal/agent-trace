@@ -31,6 +31,11 @@ final class AppSettings {
         static let selectedCodexAccountID = "selectedCodexAccountID"
     }
 
+    var unattendedDispatchPaused: Bool {
+        get { defaults.bool(forKey: "unattendedDispatchPaused") }
+        set { defaults.set(newValue, forKey: "unattendedDispatchPaused") }
+    }
+
     var showAllCodexAccounts: Bool {
         didSet {
             guard showAllCodexAccounts != oldValue else { return }

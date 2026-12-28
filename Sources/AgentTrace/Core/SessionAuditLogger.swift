@@ -5,12 +5,15 @@ import Foundation
 /// Design constraints:
 /// - Zero extra timers, polling, or subprocesses: piggybacks strictly on `SessionStore` transitions.
 /// - Bounded RAM: stores only active-session start snapshots (pruned on finish or after 24h).
-/// - Zero private prompt capture: records only metadata, quota deltas, concurrency, and active RTK pipeline.
+/// - Zero private prompt capture: records only metadata, run outcomes, concurrency, and active RTK pipeline.
 @MainActor
 final class SessionAuditLogger {
     static let shared = SessionAuditLogger()
 
     struct Entry: Codable, Equatable, Sendable {
+        let schemaVersion: Int?
+        let environmentID: String?
+        let runID: String?
         let ts: String
         let threadID: String
         let provider: String
@@ -35,6 +38,9 @@ final class SessionAuditLogger {
         let compactions: Int?
 
         enum CodingKeys: String, CodingKey {
+            case schemaVersion = "schema_version"
+            case environmentID = "environment_id"
+            case runID = "run_id"
             case ts
             case threadID = "thread_id"
             case provider
@@ -67,7 +73,7 @@ final class SessionAuditLogger {
 
     let logURL: URL
     private let rtkPipelineURL: URL
-    private let runMetricsLoader: (String, String?) -> SessionRunMetrics?
+    private let runMetricsLoader: (@Sendable (String, String?) -> SessionRunMetrics?)?
     private let maxLogBytes: UInt64 = 5 * 1024 * 1024 // 5 MB rotation cap
     private let staleTTL: TimeInterval = 24 * 60 * 60
     private var starts: [String: StartSnapshot] = [:]
@@ -81,9 +87,7 @@ final class SessionAuditLogger {
     init(
         logURL: URL? = nil,
         rtkPipelineURL: URL? = nil,
-        runMetricsLoader: @escaping (String, String?) -> SessionRunMetrics? = { threadID, runID in
-            T3CodeSessionSource.loadRunMetrics(threadID: threadID, runID: runID)
-        }
+        runMetricsLoader: (@Sendable (String, String?) -> SessionRunMetrics?)? = nil
     ) {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
@@ -98,7 +102,7 @@ final class SessionAuditLogger {
         self.runMetricsLoader = runMetricsLoader
     }
 
-    /// Captures baseline quota snapshots for active sessions so completion entries always have before/delta values.
+    /// Track the start of each distinct environment, thread and run.
     func observeActiveSessions(
         _ sessions: [AgentSession],
         sessionStore: SessionStore,
@@ -110,10 +114,10 @@ final class SessionAuditLogger {
         guard isEnabled, !sessions.isEmpty else { return }
         pruneStaleStarts(now: now)
 
-        for session in sessions where session.state == .working || session.state == .waitingForInput {
-            guard starts[session.id] == nil else { continue }
+        for session in sessions where !session.isStale && (session.state == .working || session.state == .waitingForInput) {
+            guard starts[session.runKey] == nil else { continue }
             let concurrent = max(1, sessionStore.activeCount(for: session.providerID))
-            starts[session.id] = StartSnapshot(
+            starts[session.runKey] = StartSnapshot(
                 recordedAt: session.startedAt ?? now,
                 concurrent: concurrent
             )
@@ -126,33 +130,40 @@ final class SessionAuditLogger {
         usageStore: UsageStore,
         enabled: Bool? = nil,
         now: Date = Date()
-    ) {
+    ) async {
         let isEnabled = enabled ?? AppSettings.shared.sessionAuditLogEnabled
         guard isEnabled, !transitions.isEmpty else { return }
         pruneStaleStarts(now: now)
 
-        for session in transitions {
+        for session in transitions where !session.isStale {
             let concurrent = max(1, sessionStore.activeCount(for: session.providerID))
 
             switch session.state {
             case .working, .waitingForInput:
-                if starts[session.id] == nil {
-                    starts[session.id] = StartSnapshot(
+                if starts[session.runKey] == nil {
+                    starts[session.runKey] = StartSnapshot(
                         recordedAt: session.startedAt ?? now,
                         concurrent: concurrent
                     )
                 }
             case .completed, .failed, .interrupted:
-                let start = starts.removeValue(forKey: session.id)
+                let start = starts.removeValue(forKey: session.runKey)
                 let startTime = start?.recordedAt ?? session.startedAt
                 let endTime = session.updatedAt ?? now
                 let duration = startTime.map { max(0, Int(endTime.timeIntervalSince($0).rounded())) }
-                let metrics = runMetricsLoader(session.id, session.latestRunID)
+                let loader = runMetricsLoader
+                let metrics = await Task.detached(priority: .utility) { () -> SessionRunMetrics? in
+                    guard let run = session.latestRunID?.nonBlank else { return nil }
+                    if let loader { return loader(session.id, run) }
+                    guard let db = session.databasePath else { return nil }
+                    return T3CodeSessionSource.loadRunMetrics(dbPath: db, threadID: session.id, runID: run)
+                }.value
                 let hasCodegraphIndex: Bool? = session.projectPath.map { path in
                     let dbPath = (path as NSString).appendingPathComponent(".codegraph/codegraph.db")
                     return FileManager.default.fileExists(atPath: dbPath)
                 }
                 let entry = Entry(
+                    schemaVersion: 2, environmentID: session.environmentID, runID: session.latestRunID,
                     ts: ISO8601Timestamp.string(from: now),
                     threadID: session.id,
                     provider: session.providerID,

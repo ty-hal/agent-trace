@@ -74,18 +74,21 @@ struct CodexProvider: UsageProvider {
 // MARK: - auth.json
 
 enum CodexAuth {
-    struct Credentials: Sendable {
+    struct Credentials: Sendable, Equatable {
         var accessToken: String
         var refreshToken: String
         var accountId: String?
     }
 
-    static func homeURL() -> URL {
-        if let dir = ProcessInfo.processInfo.environment["CODEX_HOME"],
-           !dir.trimmingCharacters(in: .whitespaces).isEmpty {
-            return URL(fileURLWithPath: dir)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
+    static func homeURL(environment: [String: String] = ProcessInfo.processInfo.environment,
+                        root: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        let secondary = root.appendingPathComponent(".codex_secondary").resolvingSymlinksInPath()
+        let primary = root.appendingPathComponent(".codex")
+        // T3 injects the current agent's home. Never register the secondary twice.
+        guard let path = (environment["AGENT_TRACE_PRIMARY_CODEX_HOME"] ?? environment["CODEX_HOME"])?.nonBlank,
+              path.hasPrefix("/") else { return primary }
+        let candidate = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+        return candidate.path == secondary.standardizedFileURL.path ? primary : candidate
     }
 
     static func authURL(in homeURL: URL? = nil) -> URL {
@@ -106,6 +109,14 @@ enum CodexAuth {
     }
 
     static func refresh(_ creds: Credentials, homeURL: URL? = nil) async throws -> Credentials {
+        let home = (homeURL ?? Self.homeURL()).resolvingSymlinksInPath()
+        return try await RefreshCoordinator.shared.run(home: home, credentials: creds) {
+            try await rotate(creds, homeURL: home)
+        }
+    }
+
+    private static func rotate(_ creds: Credentials, homeURL: URL) async throws -> Credentials {
+        guard try load(from: homeURL) == creds else { return try load(from: homeURL) }
         guard !creds.refreshToken.isEmpty else { throw ProviderError.tokenExpired(cli: "codex") }
 
         var request = URLRequest(url: URL(string: "https://auth.openai.com/oauth/token")!)
@@ -127,15 +138,19 @@ enum CodexAuth {
         var updated = creds
         updated.accessToken = json["access_token"] as? String ?? creds.accessToken
         updated.refreshToken = json["refresh_token"] as? String ?? creds.refreshToken
-        writeBack(updated, newIDToken: json["id_token"] as? String, to: homeURL)
+        try writeBack(updated, replacing: creds, newIDToken: json["id_token"] as? String, to: homeURL)
         return updated
     }
 
-    private static func writeBack(_ creds: Credentials, newIDToken: String?, to homeURL: URL?) {
+    static func writeBack(_ creds: Credentials, replacing original: Credentials,
+                          newIDToken: String?, to homeURL: URL) throws {
         let url = authURL(in: homeURL)
-        var root = (try? Data(contentsOf: url))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
-        var tokens = root["tokens"] as? [String: Any] ?? [:]
+        let data = try Data(contentsOf: url)
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var tokens = root["tokens"] as? [String: Any],
+              try load(from: homeURL) == original else {
+            throw ProviderError.transient("Codex login changed during refresh. Refresh usage again.")
+        }
         tokens["access_token"] = creds.accessToken
         tokens["refresh_token"] = creds.refreshToken
         if let newIDToken { tokens["id_token"] = newIDToken }
@@ -143,8 +158,12 @@ enum CodexAuth {
         root["tokens"] = tokens
         root["last_refresh"] = ISO8601DateFormatter().string(from: Date())
 
-        guard let out = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted]) else { return }
-        try? out.write(to: url, options: .atomic)
+        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted])
+        guard try Data(contentsOf: url) == data else {
+            throw ProviderError.transient("Codex credentials changed during refresh.")
+        }
+        try out.write(to: url, options: [.atomic])
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     private static func idTokenClaims(_ idToken: String?) -> [String: Any]? {
@@ -456,5 +475,26 @@ enum CodexResetCreditsAPI {
                 date = nil
             }
         }
+    }
+}
+
+private actor RefreshCoordinator {
+    static let shared = RefreshCoordinator()
+    private var active: [String: Task<CodexAuth.Credentials, Error>] = [:]
+
+    func run(home: URL, credentials: CodexAuth.Credentials,
+             rotate: @escaping @Sendable () async throws -> CodexAuth.Credentials) async throws -> CodexAuth.Credentials {
+        if let task = active[home.path] {
+            _ = try await task.value
+            let current = try CodexAuth.load(from: home)
+            guard current.accountId == credentials.accountId else {
+                throw ProviderError.transient("Codex account switched during refresh.")
+            }
+            return current
+        }
+        let task = Task { try await rotate() }
+        active[home.path] = task
+        defer { active[home.path] = nil }
+        return try await task.value
     }
 }

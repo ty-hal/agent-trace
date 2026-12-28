@@ -14,6 +14,8 @@ final class SessionStore {
     private(set) var lastUpdated: Date?
     private(set) var isRefreshing = false
     private(set) var isUnavailable = false
+    private(set) var unavailableSources = Set<String>()
+    private var lastGood = [String: SessionSnapshot]()
 
     /// When true, poll on the fast cadence even if no sessions are active.
     var isPopoverOpen = false {
@@ -55,7 +57,7 @@ final class SessionStore {
         store.lastUpdated = lastUpdated
         store.hasLoadedOnce = true
         store.previousSnapshots = Dictionary(uniqueKeysWithValues: sessions.map {
-            ($0.id, SessionFingerprint(state: $0.state, latestRunID: $0.latestRunID))
+            ($0.sessionKey, SessionFingerprint(state: $0.state, latestRunID: $0.latestRunID))
         })
         return store
     }
@@ -142,27 +144,30 @@ final class SessionStore {
             rescheduleTimer()
         }
 
-        do {
-            let snapshot = try await source.fetchSnapshot()
-            let wasUnavailable = isUnavailable
-            isUnavailable = false
-            lastUpdated = Date()
-            let secondary = try? await secondarySource?.fetchSnapshot()
-            let changed = applyAndReportChange(snapshot.sessions + (secondary?.sessions ?? []),
-                failedProjectIDs: snapshot.failedProjectIDs.union(secondary?.failedProjectIDs ?? []))
-            if !changed && wasUnavailable {
-                notifyChanged()
-            }
-        } catch {
-            // T3 closed / DB missing → empty, quiet.
-            let wasUnavailable = isUnavailable
-            isUnavailable = true
-            lastUpdated = Date()
-            let changed = applyAndReportChange([])
-            if !changed && !wasUnavailable {
-                notifyChanged()
+        let previousHealth = unavailableSources
+        var failed = Set<String>()
+        var fetched = [AgentSession]()
+        var failedProjects = Set<String>()
+        for (name, candidate) in [("Primary", source), ("Secondary", secondarySource)] {
+            guard let candidate else { continue }
+            if let snapshot = try? await candidate.fetchSnapshot(), !snapshot.unavailable {
+                lastGood[name] = snapshot
+                fetched += snapshot.sessions
+                failedProjects.formUnion(snapshot.failedProjectIDs)
+                lastUpdated = Date()
+            } else {
+                if name == "Primary" || lastGood[name] != nil { failed.insert(name) }
+                fetched += (lastGood[name]?.sessions ?? []).map {
+                    var stale = $0
+                    stale.isStale = true
+                    return stale
+                }
             }
         }
+        unavailableSources = failed
+        isUnavailable = !failed.isEmpty
+        let changed = applyAndReportChange(fetched, failedProjectIDs: failedProjects)
+        if !changed && previousHealth != failed { notifyChanged() }
     }
 
     /// Applies a new session snapshot and returns sessions that transitioned into attention/terminal states.
@@ -187,26 +192,26 @@ final class SessionStore {
         }
 
         let nextSnapshots = Dictionary(
-            merged.map { ($0.id, SessionFingerprint(state: $0.state, latestRunID: $0.latestRunID)) },
+            merged.map { ($0.sessionKey, SessionFingerprint(state: $0.state, latestRunID: $0.latestRunID)) },
             uniquingKeysWith: { first, _ in first }
         )
         var transitioned: [AgentSession] = []
         var nextPendingCompletions: [String: SessionFingerprint] = [:]
 
         if hasLoadedOnce {
-            for session in fetched {
-                guard let previous = previousSnapshots[session.id] else { continue }
+            for session in fetched where !session.isStale {
+                guard let previous = previousSnapshots[session.sessionKey] else { continue }
                 let stateChanged = Self.isNotifiableTransition(from: previous.state, to: session.state)
                 let newRunFinished: Bool = {
                     guard let newRun = session.latestRunID, newRun != previous.latestRunID else { return false }
                     return session.state == .completed || session.state == .failed || session.state == .waitingForInput
                 }()
-                if session.state == .completed, let fingerprint = nextSnapshots[session.id] {
+                if session.state == .completed, let fingerprint = nextSnapshots[session.sessionKey] {
                     // Require another successful poll of the same completed run before alerting.
-                    if pendingCompletions[session.id] == fingerprint {
+                    if pendingCompletions[session.sessionKey] == fingerprint {
                         transitioned.append(session)
                     } else if stateChanged || newRunFinished {
-                        nextPendingCompletions[session.id] = fingerprint
+                        nextPendingCompletions[session.sessionKey] = fingerprint
                     }
                 } else if stateChanged || newRunFinished {
                     transitioned.append(session)
@@ -214,11 +219,14 @@ final class SessionStore {
             }
         }
 
+        for stale in fetched where stale.isStale {
+            nextPendingCompletions[stale.sessionKey] = pendingCompletions[stale.sessionKey]
+        }
         let changed = (sessions != merged) || !hasLoadedOnce
         sessions = merged
         // A failed project read cannot confirm or cancel a pending completion.
-        for session in retained where nextPendingCompletions[session.id] == nil {
-            nextPendingCompletions[session.id] = pendingCompletions[session.id]
+        for session in retained where nextPendingCompletions[session.sessionKey] == nil {
+            nextPendingCompletions[session.sessionKey] = pendingCompletions[session.sessionKey]
         }
         pendingCompletions = nextPendingCompletions
         previousSnapshots = nextSnapshots
