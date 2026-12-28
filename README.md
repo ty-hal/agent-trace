@@ -174,3 +174,7 @@ Sources/AgentTrace/
 ## Credits
 
 Agent Trace originated from [saadjs/Runway](https://github.com/saadjs/Runway).
+
+## Optional local conversation archive
+
+Install the macOS LaunchAgent for daily conversation backups. See the [setup and recovery guide](Scripts/agent-history/README.md).
