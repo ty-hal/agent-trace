@@ -479,7 +479,7 @@ final class MenuViewController: NSViewController {
     final class ResumeTargetChoice: NSObject {
         enum Kind {
             case t3Thread(AgentSession, isSecondary: Bool)
-            case t3NewThread(T3ProjectRecord, shared: Bool)
+            case t3NewThread(T3ProjectRecord)
             case sameThreadAs(UUID, String)
             case t3Webhook
             case codexSession(id: String, title: String, accountID: String)
@@ -553,7 +553,6 @@ final class MenuViewController: NSViewController {
         let customIDField: NSTextField
         let stack: NSStackView
         let container: NSView
-        let alert: NSAlert
         typealias Result = (key: String, label: String, choice: ResumeTargetChoice)
         private let t3: [(text: String, result: Result)]
         private let codex: [(text: String, result: Result)]
@@ -572,7 +571,6 @@ final class MenuViewController: NSViewController {
             customIDField: NSTextField,
             stack: NSStackView,
             container: NSView,
-            alert: NSAlert,
             allT3: [(session: AgentSession, isSecondary: Bool)],
             allCodex: [CodexSessionEntry]
         ) {
@@ -583,7 +581,6 @@ final class MenuViewController: NSViewController {
             self.customIDField = customIDField
             self.stack = stack
             self.container = container
-            self.alert = alert
             previousItem = popup.selectedItem
             t3 = allT3.map { session, isSecondary in
                 let source = isSecondary ? "Secondary T3" : "T3"
@@ -723,9 +720,9 @@ final class MenuViewController: NSViewController {
         }
 
         private func resizeAlert() {
+            guard container.window == nil else { return }
             container.layoutSubtreeIfNeeded()
             container.frame = NSRect(x: 0, y: 0, width: 320, height: stack.fittingSize.height)
-            alert.layout()
         }
     }
 
@@ -865,11 +862,6 @@ final class MenuViewController: NSViewController {
         for provider: any UsageProvider, resetAt: Date, editing item: ScheduledContinuation? = nil,
         preview: (projects: [T3ProjectRecord], sessions: [CodexSessionEntry], render: (NSView) throws -> Void)? = nil
     ) async throws {
-        let alert = NSAlert()
-        alert.messageText = item == nil ? "Schedule Message" : "Edit Scheduled Message"
-        alert.addButton(withTitle: item == nil ? "Schedule" : "Save")
-        alert.addButton(withTitle: "Cancel")
-
         let accountPopup = NSPopUpButton()
         let hasCodexOptions = provider is CodexProvider
         let accounts = hasCodexOptions && preview == nil
@@ -930,12 +922,11 @@ final class MenuViewController: NSViewController {
 
         let targetPopup = NSPopUpButton()
         targetPopup.translatesAutoresizingMaskIntoConstraints = false
-        for project in projects {
-            let shared = project.workspaceRoot.map { sharedProjects[SharedCheckout.canonical($0)] != nil } ?? false
-            if shared && project.isSecondary { continue }
-            let label = shared ? "Shared checkout" : project.isSecondary ? "New secondary T3 thread" : "New thread"
-            ResumeTargetChoice(.t3NewThread(project, shared: shared)).add(
-                to: targetPopup, title: "\(label): \(project.title)", at: targetPopup.numberOfItems)
+        for project in projects where !project.isSecondary {
+            guard let root = project.workspaceRoot,
+                  sharedProjects[SharedCheckout.canonical(root)] != nil else { continue }
+            ResumeTargetChoice(.t3NewThread(project)).add(
+                to: targetPopup, title: "Shared checkout: \(project.title)", at: targetPopup.numberOfItems)
         }
         for pending in existingPending {
             targetPopup.addItem(withTitle: "Same thread as: \(queuedTitle(pending))")
@@ -1040,8 +1031,9 @@ final class MenuViewController: NSViewController {
             }
         }
 
-        let promptScroll = NSTextView.scrollableTextView()
-        let promptTextView = (promptScroll.documentView as? NSTextView) ?? NSTextView()
+        let promptScroll = NSScrollView()
+        let promptTextView = ScheduleTextView(frame: NSRect(x: 0, y: 0, width: 312, height: 160))
+        promptScroll.documentView = promptTextView
         promptTextView.string = item?.prompt ?? ScheduledContinuation.defaultPrompt
         promptTextView.font = .systemFont(ofSize: 13)
         promptTextView.isEditable = true
@@ -1063,7 +1055,7 @@ final class MenuViewController: NSViewController {
         promptScroll.autohidesScrollers = true
         promptScroll.borderType = .bezelBorder
         promptScroll.translatesAutoresizingMaskIntoConstraints = false
-        promptScroll.heightAnchor.constraint(equalToConstant: 64).isActive = true
+        promptScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
 
         let batchCheckbox = PointerButton(checkboxWithTitle: "Batch schedule messages", target: nil, action: nil)
         batchCheckbox.isHidden = true
@@ -1113,7 +1105,6 @@ final class MenuViewController: NSViewController {
             let parentPopup: NSPopUpButton
             let conditionPopup: NSPopUpButton
             let hasPending: Bool
-            let alert: NSAlert
             var resize: (() -> Void)?
 
             init(
@@ -1121,15 +1112,13 @@ final class MenuViewController: NSViewController {
                 datePicker: NSDatePicker,
                 parentPopup: NSPopUpButton,
                 conditionPopup: NSPopUpButton,
-                hasPending: Bool,
-                alert: NSAlert
+                hasPending: Bool
             ) {
                 self.triggerPopup = triggerPopup
                 self.datePicker = datePicker
                 self.parentPopup = parentPopup
                 self.conditionPopup = conditionPopup
                 self.hasPending = hasPending
-                self.alert = alert
             }
 
             @objc func triggerChanged() {
@@ -1147,8 +1136,7 @@ final class MenuViewController: NSViewController {
             datePicker: datePicker,
             parentPopup: parentPopup,
             conditionPopup: conditionPopup,
-            hasPending: !parents.isEmpty,
-            alert: alert
+            hasPending: !parents.isEmpty
         )
         triggerPopup.target = triggerHandler
         triggerPopup.action = #selector(TriggerVisibilityHandler.triggerChanged)
@@ -1224,7 +1212,6 @@ final class MenuViewController: NSViewController {
             customIDField: customIDField,
             stack: stack,
             container: container,
-            alert: alert,
             allT3: recentT3,
             allCodex: recentCodex
         )
@@ -1234,7 +1221,6 @@ final class MenuViewController: NSViewController {
         tableView.dataSource = handler
         tableView.delegate = handler
         tableView.pickRow = { [weak handler] row in handler?.pickResult(at: row) }
-        alert.accessoryView = container
         handler.didChooseTarget = { choice in
             let accountID: String?
             switch choice.kind {
@@ -1268,39 +1254,25 @@ final class MenuViewController: NSViewController {
         }
         triggerHandler.triggerChanged()
 
-        let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "w" {
-                NSApp.abortModal()
-                return nil
-            }
-            return event
-        }
-        let outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { _ in
-            NSApp.abortModal()
-        }
-        let localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { event in
-            if handler.pickResult(for: event) { return nil }
-            let alertWindow = alert.window
-            if let window = event.window, window.level.rawValue >= NSWindow.Level.popUpMenu.rawValue {
-                return event
-            }
-            let screenPoint = NSEvent.mouseLocation
-            if event.window !== alertWindow, !alertWindow.frame.contains(screenPoint) {
-                NSApp.abortModal()
-                return nil
-            }
-            return event
-        }
-
-        alert.window.level = .floating
+        let composer = ScheduleComposer()
         NSApp.activate(ignoringOtherApps: true)
-        defer {
-            if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
-            if let outsideClickMonitor { NSEvent.removeMonitor(outsideClickMonitor) }
-            if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor) }
+        composer.configure(form: container, editor: promptTextView, editing: item != nil)
+        let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { event in
+            guard event.window === composer.window else { return event }
+            if event.type == .keyDown, event.modifierFlags.contains(.command),
+               event.charactersIgnoringModifiers?.lowercased() == "w" {
+                composer.window.performClose(nil)
+                return nil
+            }
+            return handler.pickResult(for: event) ? nil : event
         }
-
-        while withExtendedLifetime((handler, triggerHandler), { alert.runModal() }) == .alertFirstButtonReturn {
+        var savedPrompts: [String] = []
+        defer {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            composer.close(keeping: savedPrompts)
+            withExtendedLifetime(triggerHandler) {}
+        }
+        while await composer.confirm() {
             do {
                 guard let choice = handler.selectedChoice,
                       let accountID = accountPopup.selectedItem?.representedObject as? String else {
@@ -1319,15 +1291,14 @@ final class MenuViewController: NSViewController {
                     }
                     checkout = item?.sharedCheckout
                     (target, title) = (savedTarget, savedTitle)
-                case let .t3NewThread(project, shared):
+                case let .t3NewThread(project):
                     let match = project.workspaceRoot.flatMap {
                         sharedProjects[SharedCheckout.canonical($0)]?.first { $0.isSecondary == secondary }
                     }
-                    let project = shared ? (match ?? project) : project
-                    guard project.isSecondary == secondary else {
+                    guard let project = match else {
                         throw ScheduleFormError("Choose a project in the selected account’s T3 environment.")
                     }
-                    if shared { checkout = try SharedCheckout.bind(projectID: project.id, providerID: accountID) }
+                    checkout = try SharedCheckout.bind(projectID: project.id, providerID: accountID)
                     (target, title) = (.t3NewThread(projectID: project.id, projectName: project.title),
                                        checkout.map { "\(project.title) · \($0.branch)" } ?? "New thread (\(project.title))")
                 case let .sameThreadAs(parentID, parentTitle):
@@ -1420,6 +1391,9 @@ final class MenuViewController: NSViewController {
                 }
 
                 let prompts = batchEditor.prompts()
+                if case .t3Webhook = target, prompts.contains(where: { $0.contains(ScheduleComposer.attachmentRoot.path) }) {
+                    throw ScheduleFormError("Local attachments require a local T3 or Codex session.")
+                }
                 if !batchControls.isHidden,
                    prompts.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
                     throw ScheduleFormError("Enter text for each batch message.")
@@ -1444,9 +1418,10 @@ final class MenuViewController: NSViewController {
                     return entry
                 }
                 try ContinuationStore.shared.saveScheduledMessages(entries, editing: item?.id)
+                savedPrompts = prompts
                 return
             } catch {
-                alert.informativeText = error.localizedDescription
+                NSAlert(error: error).beginSheetModal(for: composer.window)
             }
         }
     }

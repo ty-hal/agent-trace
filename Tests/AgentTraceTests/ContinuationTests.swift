@@ -203,7 +203,7 @@ struct ContinuationTests {
         stack.setFrameSize(container.frame.size)
         let handler = MenuViewController.PopupVisibilityHandler(
             popup: popup, tableView: table, resultsScroll: scroll, searchField: search,
-            customIDField: NSTextField(), stack: stack, container: container, alert: alert,
+            customIDField: NSTextField(), stack: stack, container: container,
             allT3: [], allCodex: sessions
         )
         table.dataSource = handler
@@ -240,7 +240,7 @@ struct ContinuationTests {
         let search = NSSearchField(string: "same title")
         let handler = MenuViewController.PopupVisibilityHandler(
             popup: popup, tableView: table, resultsScroll: NSScrollView(), searchField: search,
-            customIDField: NSTextField(), stack: NSStackView(), container: NSView(), alert: NSAlert(),
+            customIDField: NSTextField(), stack: NSStackView(), container: NSView(),
             allT3: [], allCodex: [("first", "Same title", "", "codex", "Codex"), ("second", "Same title", "", "codex-secondary", "Codex")]
         )
         let initialChoice = MenuViewController.ResumeTargetChoice(.codexSession(id: "first", title: "Same title", accountID: "codex"))

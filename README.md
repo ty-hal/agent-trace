@@ -71,6 +71,12 @@ For development you can also just `swift run`.
 > The first launch reads the Claude Keychain item; approve **Always Allow** once.
 > The build is ad-hoc signed so the grant persists across launches.
 
+## Compose a scheduled message
+
+Resize the window or use the green full-screen button. Switching apps keeps the draft open. Press Command-Return to schedule or save, and Command-W to discard the draft.
+
+Paste an image with Command-V or select **Attach Image or Audio…**. Agent Trace inserts a local file path at the cursor. Delete the line to remove it. The receiving agent needs access to this Mac and a suitable reader for the file. Webhooks cannot use local attachments. Saved copies stay in `~/Library/Application Support/Agent Trace/Attachments` for later dispatch and follow-ups. Delete them manually when no longer needed.
+
 ## Schedule messages with a second Codex subscription
 
 Keep the primary T3 Code environment as it is. Sign in to a separate Codex home with your second subscribed email.
@@ -94,7 +100,7 @@ In another terminal, run `./Scripts/t3-secondary.sh pair` and open the T3 deskto
 t3 project add --base-dir "$HOME/.t3-secondary" /absolute/path/to/project
 ```
 
-In Agent Trace, pick the second account and choose a **Secondary T3** thread or **New secondary T3 thread**. Pending messages are bound to that environment and login. If you previously scheduled a secondary T3 message, edit it and choose the target in the new environment.
+In Agent Trace, pick the second account and choose a **Secondary T3** thread or start a thread in a **Shared checkout**. Pending messages are bound to that environment and login. If you previously scheduled a secondary T3 message, edit it and choose the target in the new environment.
 
 For batch scheduling, list secondary project IDs with `AgentTrace --schedule projects --secondary --json` and set `providerID` to `codex-secondary` in the batch. Set `"repeatOnReset": true` on a batch item with `"triggerType": "onQuotaReset"` to retry after a confirmed T3 usage-limit failure. Completed runs and other failures stop the schedule. Keep Agent Trace running for unattended dispatch. It starts the secondary T3 runtime when a due message needs it. Restart the secondary runtime after changing its Codex login.
 
