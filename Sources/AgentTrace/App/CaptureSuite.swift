@@ -127,15 +127,12 @@ enum CaptureSuite {
             providerID: accounts[0].id, target: .t3NewThread(projectID: "fixture", projectName: "Agent Trace"),
             sessionTitle: "New thread (Agent Trace)", prompt: "Check scheduled message layout",
             scheduledFor: now.addingTimeInterval(3600))
-        let previewProject = T3ProjectRecord(id: "fixture", title: "Agent Trace", workspaceRoot: nil)
         for (name, item) in [("schedule-edit", scheduled), ("schedule-batch", nil), ("schedule-secondary", nil), ("schedule-recent", scheduled), ("schedule-shared", nil)] {
             let isSecondary = name == "schedule-secondary"
-            var project = previewProject
-            project.isSecondary = isSecondary
-            let projects = name == "schedule-shared" ? [
+            let projects = [
                 T3ProjectRecord(id: "primary", title: "Agent Trace", workspaceRoot: "/tmp/agent-trace-feature"),
                 T3ProjectRecord(id: "secondary", title: "Agent Trace", workspaceRoot: "/tmp/agent-trace-feature", isSecondary: true)
-            ] : [project]
+            ]
             try await menuController.presentScheduleResumeDialog(
                 for: accounts[isSecondary ? 1 : 0], resetAt: scheduled.scheduledFor, editing: item,
                 preview: (projects, name == "schedule-recent" ? (1...12).map {
