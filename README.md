@@ -94,7 +94,7 @@ From this repo, start the loopback-only secondary environment and leave it runni
 ./Scripts/t3-secondary.sh
 ```
 
-The launcher links `~/.codex_secondary/skills` to `~/.codex/skills`. Both accounts see additions, updates, and removals in that directory. On the first run, an existing secondary skills directory is saved under `~/.codex_secondary/skills-backup.*/skills`. To apply the link while T3 is already running, use `./Scripts/t3-secondary.sh share-skills`, then start a fresh Codex session to reload the available skills.
+The launcher uses the primary Codex home for global Markdown instructions (including `AGENTS.md` and its companion files), rules, skills, `config.toml`, hooks, and keybindings. Edits to the primary files and additions inside the shared rules and skills directories are visible to both accounts. New top-level instruction files are linked on the next launcher run. Existing secondary setup files are saved under `~/.codex_secondary/setup-backup.*/`. Run `./Scripts/t3-secondary.sh share-setup` to apply this to an existing installation, then start a fresh Codex session to load the setup. Each account keeps its own credentials, sessions, plugin runtime data, and databases. The shared configuration must use a login and credential storage setup compatible with both accounts.
 
 In another terminal, run `./Scripts/t3-secondary.sh pair` and open the T3 desktop pairing link. Add each project you want to use once, either in the paired environment in T3 Code or with:
 
