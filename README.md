@@ -184,3 +184,93 @@ Agent Trace originated from [saadjs/Runway](https://github.com/saadjs/Runway).
 ## Optional local conversation archive
 
 Install the macOS LaunchAgent for daily conversation backups. See the [setup and recovery guide](Scripts/agent-history/README.md).
+
+## Testing unattended dispatch
+
+In Settings → Sessions, **Pause scheduled sends** holds automatic dispatch while
+leaving active runs and manual Run Now actions available. Resuming evaluates
+overdue messages immediately. The setting applies to the running app. Quit older
+copies before running a new build against your real queue.
+
+Run these checks from the repository root to cover both login environments and
+concurrent CLI clients.
+
+```sh
+env -u CODEX_HOME make test
+CODEX_HOME="$HOME/.codex_secondary" make test
+python3 Scripts/check-queue-concurrency.py
+```
+
+The last command starts 16 independent CLI processes against one temporary queue.
+It compares acknowledged request IDs with the stored IDs, retries all requests,
+and checks that a changed trigger under an existing ID is rejected. The messages
+are paused fixtures with a future date. The script never launches a dispatcher.
+An optional first argument selects a different AgentTrace binary.
+
+### Timing and receipts
+
+Use `--schedule doctor --here --json` for read-only routing diagnostics. The
+current thread must match one environment and an enabled provider instance.
+The doctor reads local projections and does not start a T3 server. An empty
+blocker list does not prove that a server is currently listening.
+
+For a batch, choose a trigger according to the intended behavior.
+
+- `onQuotaReset` can send early when fresh capacity is available below 95% used.
+- `strictReset` requires an ISO 8601 `at` value and waits until that time plus
+  `bufferSeconds` (60 by default). It also requires available quota.
+- `atTime` sends at the requested time. Set `waitForQuota` to true to require
+  capacity too. The equivalent in Settings for a message is **At or after time,
+  with available quota**.
+- `afterItem` with `sent` means accepted. With `threadCompleted` it waits for
+  the original run to succeed. With `threadSettled` it accepts any terminal
+  outcome. A missing run receipt cannot prove completion.
+
+Scheduled T3 messages use the local CLI with JSON output. If the thread needs
+an answer or its question state cannot be checked, dispatch pauses. Resolve
+the question in T3 before resuming the schedule. A completed run alone does
+not establish that code checks passed.
+
+Quota-gated sends require a successful observation no more than two minutes
+old. A hidden account with pending work can still refresh. A confirmed usage
+limit can rearm a repeating item for the latest exhausted window, with a
+five-minute fallback when the reset is unknown. Automatic retries are bounded
+to four total attempts and a fourteen-day retry window.
+
+### Queue storage and migration
+
+New installations use an Agent Trace-owned SQLite database. Existing JSON
+queues keep working with a cross-process lock. Migration is opt-in. Quit every
+copy of Agent Trace, stop older CLI writers, then run the current binary with
+`--schedule migrate --confirmed-quit`. Migration verifies the imported rows,
+keeps the original bytes in `continuations.json.pre-migration`, and replaces
+the JSON queue with a marker. Do not run a previous build after migration.
+
+For rollback before any new writes, quit all copies, move the SQLite database
+aside and restore the backup as `continuations.json`. After new writes,
+reconcile pending items and receipts first to avoid replaying accepted work.
+If interrupted after the marker was written but before the database appears,
+restore the backup before retrying. Never delete the only copy of a queue.
+
+### Preview and reconcile
+
+Add `--dry-run` to a batch command to validate a submission without writing
+the queue. The summary omits prompts. It cannot reserve a destination or
+guarantee that a thread will still be idle at dispatch.
+
+An interrupted send can leave a claim with an unknown outcome. Inspect
+`--schedule list --json` locally and compare the claim with the actual T3
+run. After confirming the exact message, use
+`--schedule reconcile <schedule-uuid> --run <run-id> --confirmed-match`.
+This records the receipt without sending anything. Confirming the wrong run
+can release a dependency, so never select a run solely by its timestamp.
+
+For a failed Codex session, **Review recovery** prepares a brief for the other
+account. Both projects must refer to the same Git checkout. Review the changed
+paths, enter the goal, decisions, checks and next action, then schedule or copy
+the brief. The read-only CLI form is
+`--recovery <source-provider> <thread-id> <run-id>`. It requires an idle
+checkout. It does not transfer transcripts or credentials.
+
+See [workflow evaluation](docs/workflow-evaluation.md) for the local audit
+format and offline comparison commands.

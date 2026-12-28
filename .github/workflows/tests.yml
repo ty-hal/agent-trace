@@ -1,0 +1,22 @@
+name: Swift regression tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test default and inherited secondary homes
+        run: |
+          export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+          env -u CODEX_HOME make test
+          CODEX_HOME="$HOME/.codex_secondary" make test
+      - name: Race independent CLI processes against temporary storage
+        run: python3 Scripts/check-queue-concurrency.py
+      - name: Check offline evaluation fixtures
+        run: python3 Scripts/evaluate-workflows.py --self-test
+      - name: Check interrupted writes, storage failures and check evidence
+        run: python3 Scripts/check-queue-faults.py
+      - name: Terminate fake dispatch and verify restart
+        run: python3 Scripts/check-dispatch-restart.py

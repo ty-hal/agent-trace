@@ -37,6 +37,41 @@ final class AccessTabView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    @objc private func compareAccounts() {
+        let projects = T3CodeSessionSource.fetchProjects() + T3CodeSessionSource.fetchSecondaryProjects()
+        let roots = Set(projects.compactMap(\.workspaceRoot).map(SharedCheckout.canonical)).sorted()
+        let alert = NSAlert()
+        alert.messageText = "Codex access by account"
+        alert.informativeText = "Local configuration only. Project settings depend on trust. Runtime-only tools and environment availability are unknown."
+        let picker = NSPopUpButton()
+        picker.addItems(withTitles: ["Global configuration"] + roots)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 560, height: 320))
+        scroll.hasVerticalScroller = true
+        let text = NSTextView(frame: scroll.bounds)
+        text.isEditable = false
+        text.isVerticallyResizable = true
+        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        scroll.documentView = text
+        let stack = NSStackView(views: [picker, scroll])
+        stack.orientation = .vertical
+        stack.frame = NSRect(x: 0, y: 0, width: 560, height: 360)
+        picker.widthAnchor.constraint(equalToConstant: 560).isActive = true
+        scroll.widthAnchor.constraint(equalToConstant: 560).isActive = true
+        scroll.heightAnchor.constraint(equalToConstant: 320).isActive = true
+        alert.accessoryView = stack
+        alert.addButton(withTitle: "Done")
+        alert.addButton(withTitle: "Refresh comparison")
+        repeat {
+            let project = picker.indexOfSelectedItem > 0 ? URL(fileURLWithPath: roots[picker.indexOfSelectedItem - 1]) : nil
+            let rows = RouteAccess.compare(primary: CodexAuth.homeURL(),
+                secondary: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex_secondary"),
+                project: project)
+            text.string = rows.map { row in
+                row.name + "\n  Primary: " + row.primary + "    Secondary: " + row.secondary
+            }.joined(separator: "\n\n")
+        } while alert.runModal() == .alertSecondButtonReturn
+    }
+
     private func setupViews() {
         rootStack.orientation = .vertical
         rootStack.alignment = .leading
@@ -150,6 +185,9 @@ final class AccessTabView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
         rootStack.addArrangedSubview(alertContainer)
         rootStack.addArrangedSubview(pillStack)
+        let compare = NSButton(title: "Compare Codex access…", target: self, action: #selector(compareAccounts))
+        compare.controlSize = .small
+        rootStack.addArrangedSubview(compare)
         rootStack.addArrangedSubview(summaryRow)
         rootStack.addArrangedSubview(scrollView)
 

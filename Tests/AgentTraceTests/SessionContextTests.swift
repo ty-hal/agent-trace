@@ -133,6 +133,13 @@ struct SessionContextTests {
         let updatedCX = second.first { $0.id == "t-cx" }
         #expect(updatedCX?.contextUsage == SessionContextUsage(usedTokens: 130_691, maxTokens: 475_000))
         #expect(updatedCX?.contextUsage?.compactLabel == "131k / 475k")
+        let aged = source.fetchSnapshotSync(now: Date().addingTimeInterval(3 * 3600))
+        #expect(aged.sessions.map(\.id).sorted() == ["t-ag", "t-cx"])
+        #expect(sqlite3_exec(db, "DROP TABLE orchestration_v2_projection_runs", nil, nil, nil) == SQLITE_OK)
+        let stale = try await source.fetchSnapshot()
+        #expect(stale.unavailable)
+        #expect(stale.sessions.count == aged.sessions.count)
+        #expect(stale.sessions.allSatisfy { $0.isStale })
     }
 
     @Test("Missing database returns empty snapshot safely")

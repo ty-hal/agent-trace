@@ -1,6 +1,6 @@
 # Agent Trace
 
-Agent Trace is a minimal macOS menu-bar app showing **5-hour**, **weekly**, and (where the provider has one) **monthly** usage limits for the providers in `ProviderRegistry.all`. SwiftPM executable, macOS 26+, SwiftUI `MenuBarExtra`, menu-bar only (no Dock icon).
+Agent Trace is a minimal macOS menu-bar app showing **5-hour**, **weekly**, and (where the provider has one) **monthly** usage limits for the providers in `ProviderRegistry.all`. SwiftPM executable, macOS 26+, AppKit `NSStatusItem` and `NSPopover`, menu-bar only (no Dock icon).
 
 ## Commands
 
@@ -20,8 +20,7 @@ open "build/Agent Trace.app"          # launch it
 There is no linter configured. Run `make test`, then verify app-facing changes by
 building the bundle and observing it in the menu bar. Open the popover with a real
 mouse click (a CGEvent posted at the item's position, from System Events' `position`
-of `menu bar item 1 of menu bar 2`); System Events' `click`/`AXPress` don't open a
-`MenuBarExtra` window. Capture with `screencapture -R` around the item, or run `make capture` for an off-screen render of the popover, menu-bar label and settings (no Screen Recording permission needed).
+of `menu bar item 1 of menu bar 2`); the status item expects a real mouse event. Capture with `screencapture -R` around the item, or run `make capture` for an off-screen render of the popover, menu-bar label and settings (no Screen Recording permission needed).
 
 The menu-bar label is one template image of provider logo + percent (`MenuBarLabel`). `make test` uses Swift Testing with the active toolchain’s macro plugin path. Command Line Tools are sufficient.
 
@@ -31,9 +30,11 @@ Data flows: **provider -> store -> views + menu-bar label**.
 
 - **`Core/UsageProvider`** — the protocol every monitored app implements (`id`, `displayName`, `logoResource`, `fetchUsage() async throws -> ProviderUsage`). `ProviderUsage` holds a `fiveHour`, `weekly`, and optional `monthly` `UsageWindow` (each a 0–100 `usedPercent` + optional `resetsAt`). Every provider normalizes to this shape; a nil window is simply not drawn, so only OpenCode Go shows a third bar.
 - **`Core/ProviderRegistry.all`** — the single list of active providers. This is the modularity seam.
-- **`Store/UsageStore`** (`@MainActor`, `.shared`) — owns `[providerID: ProviderState]`, fetches all providers concurrently in a `TaskGroup`, and drives refreshes. Started from `AppDelegate.applicationDidFinishLaunching`, not from a view's `onAppear`. The refresh cadence comes from `AppSettings` (re-scheduled live via a Combine subscription).
+- **`Store/UsageStore`** (`@MainActor`, `.shared`) — owns `[providerID: ProviderState]`, fetches all providers concurrently in a `TaskGroup`, and drives refreshes. Started from `AppDelegate.applicationDidFinishLaunching`, not from a view's `onAppear`. The refresh cadence comes from `AppSettings` (re-scheduled via NotificationCenter).
 - **`Store/AppSettings`** (`@MainActor`, `.shared`) — user preferences persisted in `UserDefaults`: refresh interval, reset-countdown visibility, per-provider show/hide, and launch-at-login (backed by `SMAppService.mainApp`, not UserDefaults). Single source of truth read by the views and `UsageStore`.
-- **`Views/`** — `MenuView` (popover) -> `ProviderCardView` (a native `GroupBox` per provider) -> `UsageBarView` (a native `ProgressView`). `SettingsView` is a separate `Window` scene (id `SettingsWindow.id`), opened from the popover gear button via `openWindow` + `NSApp.activate` — **not** the SwiftUI `Settings` scene, which can't be reliably opened from a MenuBarExtra/LSUIElement app.
+- **`Views/`** — AppKit `MenuViewController` owns the Usage, Config and Access tabs. `AgentTraceApp` owns the settings window, popover and status item.
+- **`Store/SessionStore`** combines the primary and secondary T3 sources. Keep T3 databases read-only. `ContinuationStore` evaluates schedules and invokes `ContinuationRunner`. Exercise dispatch with temporary storage and fake runners.
+- **Providers** include Claude, Codex accounts, OpenCode Go and Antigravity. Keep the registry, account selection and scheduling routes consistent.
 
 ### Settings / launch-at-login caveat
 
@@ -58,20 +59,20 @@ Launch-at-login (`SMAppService.mainApp.register()`) only works from the **bundle
 
 ## Critical gotchas
 
-- **`MenuBarExtra` label rendering is severely limited.** It reliably renders an `Image` + one `Text` and **silently drops** additional sibling views, `ForEach`, nested stacks, and inline-Image-in-`Text`. The label is therefore drawn as a single template `NSImage` in `App/MenuBarLabel.swift` (gauge glyph + per-provider text + SF Symbol locks composited by hand). Do not try to rebuild it with SwiftUI views — it will only show the first token. The label is re-evaluated on every store change, so `MenuBarLabel.image` returns the cached image unless the tokens or menu-bar font size changed; it draws via a drawing handler (not the deprecated `lockFocus`) so the cached image stays sharp at any display scale.
+- **Menu-bar label** uses one cached template image in `App/MenuBarLabel.swift`. Keep the drawing handler scale-independent and update the accessibility text alongside tokens.
 - Keep provider credential caches sensitive to token rotation and account switches. Never refresh credentials owned by another CLI.
 - **SwiftPM resource bundle + codesign.** `build-app.sh` copies `AgentTrace_AgentTrace.bundle` into `Contents/Resources/` and signs inner-bundle-first. Older SwiftPM emits it flat with no Info.plist, so the script **injects a minimal one** at the bundle root; Swift 6.4+ emits a standard `Contents/` layout, where the plist goes in `Contents/` only if missing — a root Info.plist there is unsealed content codesign rejects. Logos are **not** loaded via `Bundle.module` (its accessor `fatalError`s in a packaged app because it only looks at the bundle root); `Logo` in `Views/Support.swift` locates the bundle by hand and caches each image. The `.icns` and `LSUIElement`/`CFBundleIconFile` are also assembled in `build-app.sh` (there is no committed Info.plist for the app).
 - **Rate limiting.** `UsageStore.refresh(force:)` throttles non-forced refreshes (open + the configurable refresh timer) to once per 30s; only the ↻ button passes `force: true`. The shortest interval offered in Settings is 1 min, well above the 30s throttle.
 
 ## UI conventions
 
-Native macOS look, set by the user: stock SwiftUI controls only (`GroupBox`, `ProgressView`), **no custom colors** (system semantic colors only: usage bars are tinted green < 50%, yellow < 75%, orange < 90%, red otherwise), official provider logos as template-tinted PDFs. Usage bars and labels read as **used** (e.g. "100% used" = consumed, bar full). `Package.swift` pins Swift 5 language mode to avoid strict-concurrency friction.
+Native macOS look, set by the user: native AppKit controls, **no custom colors** (system semantic colors only: usage bars are tinted green < 50%, yellow < 75%, orange < 90%, red otherwise), official provider logos as template-tinted PDFs. Usage bars and labels read as **used** (e.g. "100% used" = consumed, bar full). `Package.swift` pins Swift 5 language mode to avoid strict-concurrency friction.
 
 ## Scheduling from a T3 Code chat
 
 When the user asks to schedule a message in the current chat, use Agent Trace's
-CLI with `--here`. It reads `T3CODE_THREAD_ID` from the chat process and targets
-the primary T3 environment. Use `.build/debug/AgentTrace` after `make test` or
+CLI with `--here`. It reads `T3CODE_THREAD_ID` from the chat process and resolves
+the matching T3 environment and enabled Codex instance. Ambiguous matches fail closed. Use `.build/debug/AgentTrace` after `make test` or
 `make start`'s bundled binary. Send the actual message in a JSON array on stdin
 via `--schedule batch --here --file - --json`. Generate one UUID as `requestID`
 per message and reuse it if retrying the same submission. For example:

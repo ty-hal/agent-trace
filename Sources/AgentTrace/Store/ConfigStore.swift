@@ -173,26 +173,29 @@ final class ConfigStore {
         }
 
         // MARK: Codex
-        let codexDir = homeDir.appendingPathComponent(".codex")
-        let codexConfig = codexDir.appendingPathComponent("config.toml")
-        addFile(tool: .codex, category: .instructions, title: "AGENTS.md", url: codexDir.appendingPathComponent("AGENTS.md"))
-        addFile(tool: .codex, category: .instructions, title: "instructions.md", url: codexDir.appendingPathComponent("instructions.md"))
-        addFile(tool: .codex, category: .settings, title: "config.toml", url: codexConfig)
-        addSkills(tool: .codex, directory: codexDir.appendingPathComponent("skills"))
-        if let toml = try? String(contentsOf: codexConfig, encoding: .utf8) {
-            for name in Self.parseCodexMCPServerNames(from: toml) {
-                results.append(
-                    ConfigItem(
-                        id: "codex:mcp:\(codexConfig.path):\(name)",
-                        tool: .codex,
-                        category: .mcp,
-                        title: name,
-                        subtitle: "config.toml",
-                        fileURL: codexConfig,
-                        previewLines: "[mcp_servers.\(name)]"
+        for directory in [".codex", ".codex_secondary"] {
+            let codexDir = homeDir.appendingPathComponent(directory)
+            let codexConfig = codexDir.appendingPathComponent("config.toml")
+            addFile(tool: .codex, category: .instructions, title: "AGENTS.md", url: codexDir.appendingPathComponent("AGENTS.md"))
+            addFile(tool: .codex, category: .instructions, title: "instructions.md", url: codexDir.appendingPathComponent("instructions.md"))
+            addFile(tool: .codex, category: .settings, title: "config.toml", url: codexConfig)
+            addSkills(tool: .codex, directory: codexDir.appendingPathComponent("skills"))
+            if let toml = try? String(contentsOf: codexConfig, encoding: .utf8) {
+                for name in Self.parseCodexMCPServerNames(from: toml) {
+                    results.append(
+                        ConfigItem(
+                            id: "codex:mcp:\(codexConfig.path):\(name)",
+                            tool: .codex,
+                            category: .mcp,
+                            title: name,
+                            subtitle: "config.toml",
+                            fileURL: codexConfig,
+                            previewLines: "[mcp_servers.\(name)]"
+                        )
                     )
-                )
+                }
             }
+
         }
 
         // MARK: OpenCode

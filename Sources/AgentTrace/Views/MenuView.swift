@@ -252,6 +252,11 @@ final class MenuViewController: NSViewController {
         reloadContent()
     }
 
+    @objc private func reloadSchedules() {
+        ContinuationStore.shared.reloadFromDisk()
+        reloadContent()
+    }
+
     func reloadContent() {
         for subview in sessionsContainer.arrangedSubviews {
             sessionsContainer.removeArrangedSubview(subview)
@@ -282,7 +287,21 @@ final class MenuViewController: NSViewController {
             accessTabView?.isHidden = true
         }
 
+        if isUsage, store === UsageStore.shared, let issue = ContinuationStore.shared.persistenceError {
+            let label = NSTextField(wrappingLabelWithString: "Scheduled sends paused. " + issue)
+            label.preferredMaxLayoutWidth = 280
+            cardsContainer.addArrangedSubview(label)
+            cardsContainer.addArrangedSubview(NSButton(title: "Reload schedules", target: self,
+                action: #selector(reloadSchedules)))
+        }
+
         if isUsage && settings.sessionMonitoringEnabled {
+            if !sessionStore.unavailableSources.isEmpty {
+                let names = sessionStore.unavailableSources.sorted().joined(separator: ", ")
+                let warning = NSTextField(wrappingLabelWithString: names + " session data unavailable. Showing last known state.")
+                warning.preferredMaxLayoutWidth = 280
+                sessionsContainer.addArrangedSubview(warning)
+            }
             let allActive = sessionStore.activeSessions
             let hiddenCount = allActive.filter { settings.isSessionDismissed($0.id) }.count
             let listed = allActive.filter { !settings.isSessionDismissed($0.id) }
@@ -313,6 +332,15 @@ final class MenuViewController: NSViewController {
                 }
             )
             sessionsContainer.addArrangedSubview(list)
+            for session in sessionStore.recentCompletedSessions.filter({
+                ($0.state == .failed || $0.state == .interrupted) && !$0.isSubagent &&
+                    $0.latestRunID != nil && CodexAccountSelection.home(for: $0.providerID) != nil &&
+                    !settings.isSessionDismissed($0.id)
+            }).prefix(3) {
+                let button = RecoveryButton(session: session)
+                sessionsContainer.addArrangedSubview(button)
+                button.widthAnchor.constraint(equalTo: sessionsContainer.widthAnchor).isActive = true
+            }
             list.widthAnchor.constraint(equalTo: sessionsContainer.widthAnchor).isActive = true
             sessionsContainer.isHidden = false
         } else {
@@ -1070,12 +1098,14 @@ final class MenuViewController: NSViewController {
 
         let triggerPopup = NSPopUpButton()
         triggerPopup.translatesAutoresizingMaskIntoConstraints = false
-        triggerPopup.addItem(withTitle: "On usage reset")
+        triggerPopup.addItem(withTitle: "As soon as quota is available")
         triggerPopup.addItem(withTitle: "At specific time")
         if !parents.isEmpty {
             triggerPopup.addItem(withTitle: "After queued message")
         }
 
+        triggerPopup.addItem(withTitle: "At or after time, with available quota")
+        triggerPopup.lastItem?.tag = 3
         let datePicker = NSDatePicker()
         datePicker.datePickerElements = [.yearMonthDay, .hourMinute]
         datePicker.dateValue = resetAt
@@ -1123,7 +1153,7 @@ final class MenuViewController: NSViewController {
 
             @objc func triggerChanged() {
                 let idx = triggerPopup.indexOfSelectedItem
-                datePicker.isHidden = (idx != 1)
+                datePicker.isHidden = (idx != 1 && triggerPopup.selectedTag() != 3)
                 let showAfter = hasPending && (idx == 2)
                 parentPopup.isHidden = !showAfter
                 conditionPopup.isHidden = !showAfter
@@ -1144,8 +1174,8 @@ final class MenuViewController: NSViewController {
         if let item {
             switch item.trigger {
             case .onQuotaReset: break
-            case let .atTime(date, _):
-                triggerPopup.selectItem(at: 1)
+            case let .atTime(date, wait):
+                if wait { triggerPopup.selectItem(withTag: 3) } else { triggerPopup.selectItem(at: 1) }
                 datePicker.dateValue = date
             case let .afterItem(parentID, condition, _):
                 triggerPopup.selectItem(at: 2)
@@ -1373,9 +1403,9 @@ final class MenuViewController: NSViewController {
                         ?? Date().addingTimeInterval(3600)
                 }
                 let selectedTrigger: ScheduleTrigger
-                switch triggerPopup.indexOfSelectedItem {
-                case 1:
-                    let waitForQuota = if case let .atTime(_, wait)? = item?.trigger { wait } else { false }
+                switch triggerPopup.selectedTag() == 3 ? 3 : triggerPopup.indexOfSelectedItem {
+                case 1, 3:
+                    let waitForQuota = triggerPopup.selectedTag() == 3
                     selectedTrigger = .atTime(datePicker.dateValue, waitForQuota: waitForQuota)
                 case 2:
                     guard let parentID = parentPopup.selectedItem?.representedObject as? UUID else {
@@ -1403,7 +1433,7 @@ final class MenuViewController: NSViewController {
                     var entry = ScheduledContinuation(
                         id: item?.id ?? UUID(), providerID: accountID,
                         codexIdentity: binding?.identity ?? CodexAccountSelection.identityKey(for: accountID),
-                        t3EnvironmentID: binding?.id,
+                        t3EnvironmentID: binding?.id ?? CodexAccountSelection.primaryEnvironment(for: accountID, target: target),
                         target: target, sessionTitle: title,
                         prompt: prompt.isEmpty ? ScheduledContinuation.defaultPrompt : prompt,
                         model: hasCodexOptions ? modelPopup.selectedItem?.representedObject as? String : item?.model,

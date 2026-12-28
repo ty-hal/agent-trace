@@ -5,6 +5,7 @@ import SQLite3
 struct SessionSnapshot: Sendable {
     let sessions: [AgentSession]
     let failedProjectIDs: Set<String>
+    var unavailable = false
 }
 
 protocol SessionSource: Sendable {
@@ -70,7 +71,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         var walStamp: FileStamp?
         var snapshot: SessionSnapshot?
         var environmentID: String?
-        var environmentIDLoaded = false
+        var expiresAt = Date.distantPast
     }
 
     private let lock = NSLock()
@@ -87,9 +88,9 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
     }
 
     static func defaultStateDatabasePath(
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String]? = nil
     ) -> String {
-        let base = environment["T3CODE_HOME"]?.nonBlank ?? (NSHomeDirectory() + "/.t3")
+        let base = environment?["T3CODE_HOME"]?.nonBlank ?? CodexAccountSelection.primaryT3Home(environment: environment ?? ProcessInfo.processInfo.environment).path
         return (base as NSString).appendingPathComponent("userdata/statev2.sqlite")
     }
 
@@ -98,7 +99,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
     }
 
     func fetchSnapshot() async throws -> SessionSnapshot {
-        fetchSnapshotSync()
+        fetchSnapshotSync(now: Date())
     }
 
     static func fetchSecondaryProjects() -> [T3ProjectRecord] {
@@ -147,11 +148,17 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
 
     static func threadCheckout(dbPath: String, threadID: String) -> String? {
         let sql = """
+        SELECT COALESCE(NULLIF(json_extract(t.payload_json, '$.worktreePath'), ''), p.workspace_root)
+        FROM orchestration_v2_projection_threads t JOIN projection_projects p ON t.project_id = p.project_id
+        WHERE t.thread_id = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL
+        """
+        if let path = lookup(dbPath: dbPath, sql: sql, id: threadID) { return path }
+        let legacy = """
         SELECT COALESCE(NULLIF(t.worktree_path, ''), p.workspace_root)
         FROM projection_threads t JOIN projection_projects p ON t.project_id = p.project_id
         WHERE t.thread_id = ? AND t.deleted_at IS NULL AND p.deleted_at IS NULL
         """
-        return lookup(dbPath: dbPath, sql: sql, id: threadID)
+        return lookup(dbPath: dbPath, sql: legacy, id: threadID)
     }
 
     static func scheduledRunOutcome(dbPath: String, runID: String) -> String? {
@@ -180,7 +187,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         return status
     }
 
-    private static func lookup(dbPath: String, sql: String, id: String) -> String? {
+    static func lookup(dbPath: String, sql: String, id: String) -> String? {
         var db: OpaquePointer?
         let status = sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil)
         defer { if let db { sqlite3_close(db) } }
@@ -194,47 +201,52 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         return columnText(stmt, 0).nonBlank
     }
 
-    private func fetchSnapshotSync() -> SessionSnapshot {
+    func fetchSnapshotSync(now: Date) -> SessionSnapshot {
         let dbPath = stateDatabasePath
         let walPath = dbPath + "-wal"
         let dbStamp = Self.fileStamp(at: dbPath)
-        guard let dbStamp else {
-            return SessionSnapshot(sessions: [], failedProjectIDs: [])
+        func unavailable() -> SessionSnapshot {
+            lock.lock()
+            defer { lock.unlock() }
+            cache.expiresAt = .distantPast
+            return SessionSnapshot(sessions: (cache.snapshot?.sessions ?? []).map {
+                var stale = $0
+                stale.isStale = true
+                return stale
+            }, failedProjectIDs: [], unavailable: true)
         }
+        guard let dbStamp else { return unavailable() }
         let walStamp = Self.fileStamp(at: walPath)
-
+        let envID = Self.loadEnvironmentID(forDatabasePath: dbPath)
         lock.lock()
-        if cache.dbStamp == dbStamp, cache.walStamp == walStamp, let cached = cache.snapshot {
+        if cache.dbStamp == dbStamp, cache.walStamp == walStamp, cache.environmentID == envID,
+           cache.expiresAt > now, let cached = cache.snapshot {
             lock.unlock()
             return cached
         }
-        let envID: String?
-        if cache.environmentIDLoaded {
-            envID = cache.environmentID
-        } else {
-            envID = Self.loadEnvironmentID(forDatabasePath: dbPath)
-            cache.environmentID = envID
-            cache.environmentIDLoaded = true
-        }
         lock.unlock()
-
-        let sessions = loadSessionsFromSQLite(dbPath: dbPath, environmentID: envID)
+        guard let sessions = loadSessionsFromSQLite(dbPath: dbPath, environmentID: envID, now: now) else {
+            return unavailable()
+        }
         let snapshot = SessionSnapshot(sessions: sessions, failedProjectIDs: [])
 
         lock.lock()
         cache.dbStamp = dbStamp
         cache.walStamp = walStamp
         cache.snapshot = snapshot
+        cache.environmentID = envID
+        cache.expiresAt = sessions.filter { $0.state != .working && $0.state != .waitingForInput }
+            .compactMap { $0.updatedAt?.addingTimeInterval(recentWindow) }.min() ?? .distantFuture
         lock.unlock()
 
         return snapshot
     }
 
-    private func loadSessionsFromSQLite(dbPath: String, environmentID: String?) -> [AgentSession] {
+    private func loadSessionsFromSQLite(dbPath: String, environmentID: String?, now: Date) -> [AgentSession]? {
         var db: OpaquePointer?
         guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
-            return []
+            return nil
         }
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 200)
@@ -258,7 +270,9 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
               )
               """
             : ""
-        let cutoff = ISO8601Timestamp.string(from: Date().addingTimeInterval(-recentWindow))
+        let startColumn = Self.tableHasColumn(db: db, table: "orchestration_v2_projection_runs", column: "requested_at")
+            ? "COALESCE(r.requested_at, t.created_at)" : "t.created_at"
+        let cutoff = ISO8601Timestamp.string(from: now.addingTimeInterval(-recentWindow))
         let sql = """
         SELECT
             t.thread_id,
@@ -270,7 +284,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
             json_extract(t.payload_json, '$.modelSelection.model'),
             json_extract(t.payload_json, '$.modelSelection.options'),
             json_extract(t.payload_json, '$.lineage.parentThreadId'),
-            t.created_at,
+            \(startColumn),
             t.updated_at,
             r.run_id,
             CASE WHEN EXISTS(
@@ -314,7 +328,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
 
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return []
+            return nil
         }
         defer { sqlite3_finalize(statement) }
 
@@ -322,7 +336,10 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         sqlite3_bind_text(statement, 1, cutoff, -1, SQLITE_TRANSIENT)
 
         var sessions: [AgentSession] = []
-        while sqlite3_step(statement) == SQLITE_ROW {
+        while true {
+            let result = sqlite3_step(statement)
+            if result == SQLITE_DONE { break }
+            guard result == SQLITE_ROW else { return nil }
             let threadID = Self.columnText(statement, 0)
             guard !threadID.isEmpty else { continue }
             let projectID = Self.columnText(statement, 1)
@@ -370,7 +387,8 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
                 openURL: openURL,
                 isSubagent: !parentThreadID.isEmpty,
                 latestRunID: runIDRaw.nonBlank,
-                contextUsage: contextUsage
+                contextUsage: contextUsage,
+                environmentID: environmentID, databasePath: dbPath
             ))
         }
         return sessions
@@ -400,6 +418,7 @@ final class T3CodeSessionSource: SessionSource, @unchecked Sendable {
         threadID: String,
         runID: String?
     ) -> SessionRunMetrics? {
+        guard runID?.nonBlank != nil else { return nil }
         var db: OpaquePointer?
         guard sqlite3_open_v2(dbPath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }

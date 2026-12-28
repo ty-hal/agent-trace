@@ -1,7 +1,8 @@
+import CryptoKit
 import Foundation
 
 enum ScheduleCLI {
-    struct BatchItemSpec: Decodable {
+    struct BatchItemSpec: Codable {
         var alias: String?
         var providerID: String?
         var requestID: UUID?
@@ -48,6 +49,18 @@ enum ScheduleCLI {
             fputs("AgentTrace: --here requires a T3 Code chat\n", stderr)
             Foundation.exit(1)
         }
+        var hereProvider = CodexAccountSelection.primaryID
+        if here, subcommand != "doctor", let threadID {
+            let routes = [CodexAccountSelection.primaryID, CodexAccountSelection.secondaryID]
+                .map { ScheduleDoctor.inspect(provider: $0, thread: threadID) }
+                .filter { $0.threadInstance != nil }
+            guard routes.count == 1, let route = routes.first,
+                  let instance = route.threadInstance, route.instances.contains(instance) else {
+                fputs("AgentTrace: cannot uniquely match this thread to a Codex route. Run --schedule doctor --here --json.\n", stderr)
+                Foundation.exit(1)
+            }
+            hereProvider = route.providerID
+        }
         func readItems() -> [ScheduledContinuation] {
             do {
                 return try ContinuationStore.read(from: storageURL)
@@ -58,11 +71,25 @@ enum ScheduleCLI {
         }
         func matchesChat(_ item: ScheduledContinuation) -> Bool {
             guard here, let threadID else { return true }
-            return item.providerID == "codex"
+            return item.providerID == hereProvider
                 && (item.resolvedThreadID == threadID || item.target == .t3Thread(id: threadID))
         }
 
         switch subcommand {
+        case "migrate":
+            guard rest.contains("--confirmed-quit") else {
+                fputs("Quit all Agent Trace versions and pass --confirmed-quit.\n", stderr)
+                Foundation.exit(1)
+            }
+            do {
+                let count = try ScheduleDatabase.migrate(storageURL)
+                printJSON(["migrated": count])
+                Foundation.exit(0)
+            } catch {
+                fputs("AgentTrace: \(error.localizedDescription)\n", stderr)
+                Foundation.exit(1)
+            }
+        case "doctor": Foundation.exit(ScheduleDoctor.run(arguments: rest))
         case "projects":
             let projects = rest.contains("--secondary") ? T3CodeSessionSource.fetchSecondaryProjects()
                 : T3CodeSessionSource.fetchProjects()
@@ -78,6 +105,33 @@ enum ScheduleCLI {
             }
             Foundation.exit(0)
 
+        case "outcomes":
+            printEncodableJSON(readItems().filter(matchesChat).map(RunReport.init))
+            Foundation.exit(0)
+        case "record-check":
+            do {
+                guard let raw = rest.first, let id = UUID(uuidString: raw),
+                      let run = flagValue("--run", in: rest), let command = flagValue("--command", in: rest),
+                      let commit = flagValue("--commit", in: rest),
+                      let code = flagValue("--exit", in: rest).flatMap(Int.init),
+                      let time = ISO8601Timestamp.date(from: flagValue("--at", in: rest)) else {
+                    throw invalid("Supply schedule UUID, --run, --command, --commit, --exit and --at.")
+                }
+                let original = try QueuePersistence.read(url: storageURL)
+                var items = original
+                guard let index = items.firstIndex(where: { $0.id == id && matchesChat($0) }) else {
+                    throw invalid("Schedule not found.")
+                }
+                try items[index].recordCheck(run: run, check: .init(command: command, commit: commit,
+                                                                   exitStatus: code, checkedAt: time))
+                try QueuePersistence.compareAndSwap(expected: original, updated: items, url: storageURL)
+                notifyApp(storageURL)
+                printEncodableJSON(RunReport(items[index]))
+                Foundation.exit(0)
+            } catch {
+                fputs("AgentTrace: \(error.localizedDescription)\n", stderr)
+                Foundation.exit(1)
+            }
         case "list":
             let items = readItems().filter(matchesChat)
             if wantsJSON {
@@ -115,14 +169,25 @@ enum ScheduleCLI {
             do {
                 if here {
                     for index in specs.indices {
-                        guard specs[index].providerID == nil || specs[index].providerID == "codex",
+                        guard specs[index].providerID == nil || specs[index].providerID == hereProvider,
                               specs[index].targetType == nil || specs[index].targetType == "t3Thread",
                               specs[index].threadID == nil || specs[index].threadID == threadID else {
-                            throw invalid("--here targets the current primary T3 thread")
+                            throw invalid("--here targets the current T3 thread and its account")
                         }
+                        specs[index].providerID = hereProvider
                         specs[index].targetType = "t3Thread"
                         specs[index].threadID = threadID
                     }
+                }
+                if rest.contains("--dry-run") {
+                    let entries = try applyLockedBatch(specs: specs, storageURL: storageURL, preview: true)
+                    printJSON(entries.map { entry in
+                        ["provider": entry.providerID, "target": entry.target.label,
+                         "requiresQuota": entry.trigger.requiresQuota ? "yes" : "no",
+                         "earliest": entry.trigger.fireAfter.map(ISO8601Timestamp.string(from:)) ?? "dependency",
+                         "checkout": entry.sharedCheckout?.branch ?? "none"]
+                    })
+                    Foundation.exit(0)
                 }
                 let created = try applyBatch(specs: specs, storageURL: storageURL)
                 if wantsJSON {
@@ -138,13 +203,36 @@ enum ScheduleCLI {
                 Foundation.exit(1)
             }
 
+        case "reconcile":
+            do {
+                guard let raw = rest.first, let id = UUID(uuidString: raw),
+                      let run = flagValue("--run", in: rest), rest.contains("--confirmed-match") else {
+                    throw invalid("Inspect T3 first, then supply the schedule ID, --run and --confirmed-match.")
+                }
+                let original = try QueuePersistence.read(url: storageURL)
+                var items = original
+                guard let index = items.firstIndex(where: { $0.id == id && matchesChat($0) }),
+                      let claim = items[index].claim,
+                      !items.contains(where: { $0.attempts.contains(where: { $0.runID == run }) }) else {
+                    throw invalid("No unresolved claim or run already recorded.")
+                }
+                try claim.reconcile(&items[index], run: run, database: SharedCheckout.database(for: original[index].providerID))
+                try QueuePersistence.compareAndSwap(expected: original, updated: items, url: storageURL)
+                notifyApp(storageURL)
+                printJSON(["schedule": id.uuidString, "run": run])
+                Foundation.exit(0)
+            } catch {
+                fputs("AgentTrace: \(error.localizedDescription)\n", stderr)
+                Foundation.exit(1)
+            }
         case "cancel":
             guard let rawID = rest.first(where: { !$0.hasPrefix("-") }), let id = UUID(uuidString: rawID) else {
                 fputs("AgentTrace: valid UUID required\n", stderr)
                 Foundation.exit(1)
             }
             let cascade = rest.contains("--cascade")
-            var items = readItems()
+            let original = readItems()
+            var items = original
             guard let i = items.firstIndex(where: { $0.id == id && $0.status == .pending && matchesChat($0) }) else {
                 fputs("AgentTrace: pending item not found\n", stderr)
                 Foundation.exit(1)
@@ -162,8 +250,8 @@ enum ScheduleCLI {
                 cancelChildren(of: id)
             }
             do {
-                try ContinuationStore.write(items, to: storageURL)
-                notifyApp()
+                try QueuePersistence.compareAndSwap(expected: original, updated: items, url: storageURL)
+                notifyApp(storageURL)
                 if wantsJSON { printEncodableJSON(items[i]) } else { print("Cancelled \(id.uuidString)") }
             } catch {
                 fputs("AgentTrace: \(error.localizedDescription)\n", stderr)
@@ -178,7 +266,8 @@ enum ScheduleCLI {
                 fputs("Inspect the turn in T3 first, then pass its schedule UUID and --confirmed-idle.\n", stderr)
                 Foundation.exit(1)
             }
-            var items = readItems()
+            let original = readItems()
+            var items = original
             guard let i = items.firstIndex(where: { $0.id == id && $0.holdsCheckout == true }) else {
                 fputs("No shared checkout is held by that schedule.\n", stderr)
                 Foundation.exit(1)
@@ -188,8 +277,12 @@ enum ScheduleCLI {
             if items[i].status == .running {
                 items[i].status = .failed("Dispatch outcome unknown. Checkout released manually.")
             }
-            ContinuationStore.save(items, to: storageURL)
-            notifyApp()
+            do { try QueuePersistence.compareAndSwap(expected: original, updated: items, url: storageURL) }
+            catch {
+                fputs("AgentTrace: \(error.localizedDescription)\n", stderr)
+                Foundation.exit(1)
+            }
+            notifyApp(storageURL)
             if wantsJSON { printEncodableJSON(items[i]) } else { print("Shared checkout released.") }
             Foundation.exit(0)
 
@@ -198,7 +291,8 @@ enum ScheduleCLI {
                 fputs("AgentTrace: valid UUID required\n", stderr)
                 Foundation.exit(1)
             }
-            var items = readItems()
+            let original = readItems()
+            var items = original
             guard let i = items.firstIndex(where: { $0.id == id && $0.status == .pending && matchesChat($0) }) else {
                 fputs("AgentTrace: pending item not found\n", stderr)
                 Foundation.exit(1)
@@ -223,8 +317,8 @@ enum ScheduleCLI {
                 } else {
                     items[i].isPaused = (subcommand == "pause")
                 }
-                try ContinuationStore.write(items, to: storageURL)
-                notifyApp()
+                try QueuePersistence.compareAndSwap(expected: original, updated: items, url: storageURL)
+                notifyApp(storageURL)
                 if wantsJSON {
                     printEncodableJSON(items[i])
                 } else {
@@ -244,6 +338,12 @@ enum ScheduleCLI {
     }
 
     static func applyBatch(specs: [BatchItemSpec], storageURL: URL) throws -> [ScheduledContinuation] {
+        try QueuePersistence.locked(storageURL) {
+            try applyLockedBatch(specs: specs, storageURL: storageURL)
+        }
+    }
+
+    private static func applyLockedBatch(specs: [BatchItemSpec], storageURL: URL, preview: Bool = false) throws -> [ScheduledContinuation] {
         var existing = try ContinuationStore.read(from: storageURL)
         var aliasMap: [String: UUID] = [:]
         var created: [ScheduledContinuation] = []
@@ -255,6 +355,7 @@ enum ScheduleCLI {
         }
         for (i, spec) in specs.enumerated() {
             if let alias = spec.alias?.trimmingCharacters(in: .whitespacesAndNewlines), !alias.isEmpty {
+                guard aliasMap[alias] == nil else { throw invalid("Duplicate batch alias") }
                 aliasMap[alias] = ids[i]
             }
         }
@@ -316,8 +417,29 @@ enum ScheduleCLI {
                 throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Unknown targetType: \(spec.targetType ?? "")"])
             }
 
+            var normalized = spec
+            normalized.alias = nil
+            normalized.providerID = providerID
+            normalized.afterItem = resolveID(spec.afterItem)?.uuidString ?? spec.afterItem
+            normalized.sameThreadAs = resolveID(spec.sameThreadAs)?.uuidString ?? spec.sameThreadAs
+            normalized.isPaused = spec.isPaused ?? false
+            normalized.repeatOnReset = spec.repeatOnReset ?? false
+            normalized.sharedCheckout = spec.sharedCheckout ?? false
+            normalized.waitForQuota = spec.waitForQuota ?? false
+            normalized.cancelOnParentFailure = spec.cancelOnParentFailure ?? true
+            normalized.bufferSeconds = spec.bufferSeconds ?? ScheduledContinuation.defaultBufferSeconds
+            if let raw = spec.at {
+                guard let date = ISO8601Timestamp.date(from: raw) else { throw invalid("Invalid ISO8601 date") }
+                normalized.at = ISO8601Timestamp.string(from: date)
+            }
+            guard (spec.delaySeconds ?? 0) >= 0, (spec.bufferSeconds ?? 0) >= 0 else {
+                throw invalid("Schedule delays cannot be negative")
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let fingerprint = Data(SHA256.hash(data: try encoder.encode(normalized))).base64EncodedString()
             if let saved = existing.first(where: { $0.id == ids[i] }) {
-                guard saved.target == target, saved.providerID == providerID, saved.prompt == spec.prompt else {
+                guard saved.requestFingerprint == fingerprint else {
                     throw invalid("requestID already belongs to a different message")
                 }
                 created.append(saved)
@@ -333,6 +455,12 @@ enum ScheduleCLI {
                 }
                 trigger = .atTime(date, waitForQuota: spec.waitForQuota ?? false)
                 scheduledDate = date
+            case "strictReset":
+                guard let at = spec.at, let date = ISO8601Timestamp.date(from: at) else {
+                    throw invalid("strictReset requires a known reset date")
+                }
+                scheduledDate = date.addingTimeInterval(spec.bufferSeconds ?? ScheduledContinuation.defaultBufferSeconds)
+                trigger = .atTime(scheduledDate, waitForQuota: true)
             case "onQuotaReset":
                 let date = spec.at.flatMap(ISO8601Timestamp.date(from:)) ?? Date()
                 trigger = .onQuotaReset(resetsAt: date, bufferSeconds: spec.bufferSeconds ?? ScheduledContinuation.defaultBufferSeconds)
@@ -342,7 +470,9 @@ enum ScheduleCLI {
                       ids.contains(parentID) || existing.contains(where: { $0.id == parentID }) else {
                     throw NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid afterItem reference"])
                 }
-                let cond = DependencyCondition(rawValue: spec.condition ?? "threadCompleted") ?? .threadCompleted
+                guard let cond = DependencyCondition(rawValue: spec.condition ?? "threadCompleted") else {
+                    throw invalid("Unknown dependency condition")
+                }
                 trigger = .afterItem(parentID: parentID, condition: cond, delaySeconds: spec.delaySeconds ?? 0)
                 scheduledDate = Date()
             default:
@@ -354,7 +484,7 @@ enum ScheduleCLI {
                 id: ids[i],
                 providerID: providerID,
                 codexIdentity: binding?.identity ?? CodexAccountSelection.identityKey(for: providerID),
-                t3EnvironmentID: binding?.id,
+                t3EnvironmentID: binding?.id ?? CodexAccountSelection.primaryEnvironment(for: providerID, target: target),
                 target: target,
                 sessionTitle: sessionTitle,
                 prompt: spec.prompt,
@@ -373,23 +503,27 @@ enum ScheduleCLI {
                 }
                 item.sharedCheckout = try SharedCheckout.bind(projectID: projectID, providerID: providerID)
             }
+            item.requestFingerprint = fingerprint
             created.append(item)
         }
 
         let newItems = created.filter { item in !existing.contains(where: { $0.id == item.id }) }
         if !newItems.isEmpty {
             existing.append(contentsOf: newItems)
+            try QueuePersistence.validate(existing)
+            if preview { return created }
             try ContinuationStore.write(existing, to: storageURL)
-            notifyApp()
+            notifyApp(storageURL)
         }
         return created
     }
 
-    private static func invalid(_ message: String) -> NSError {
+    static func invalid(_ message: String) -> NSError {
         NSError(domain: "ScheduleCLI", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
-    private static func notifyApp() {
+    private static func notifyApp(_ storageURL: URL) {
+        guard storageURL.standardizedFileURL == ContinuationStore.defaultStorageURL().standardizedFileURL else { return }
         DistributedNotificationCenter.default().postNotificationName(
             ContinuationStore.distributedDidChangeNotification,
             object: nil,
@@ -424,8 +558,13 @@ enum ScheduleCLI {
         fputs("""
         Usage: AgentTrace --schedule <command> [options]
           projects [--secondary] [--json]
+          migrate --confirmed-quit
+          doctor [--here] [--json]
+          outcomes [--here] [--json]
+          record-check <uuid> --run <id> --command <label> --commit <sha> --exit <code> --at <date>
           list [--here] [--json]
-          batch --file <path|-> [--here] [--json]
+          reconcile <uuid> --run <run-id> --confirmed-match
+          batch --file <path|-> [--dry-run] [--here] [--json]
           pause <uuid> [--here] [--json]
           resume <uuid> [--here] [--json]
           reschedule <uuid> --at <ISO8601> [--here] [--json]

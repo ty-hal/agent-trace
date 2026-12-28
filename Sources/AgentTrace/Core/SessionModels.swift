@@ -77,6 +77,12 @@ struct AgentSession: Identifiable, Equatable, Sendable {
     let isSubagent: Bool
     var latestRunID: String? = nil
     var contextUsage: SessionContextUsage? = nil
+    var environmentID: String? = nil
+    var databasePath: String? = nil
+    var isStale = false
+
+    var sessionKey: String { (environmentID ?? databasePath ?? "local") + "/" + id }
+    var runKey: String { sessionKey + "/" + (latestRunID ?? "unknown") }
 }
 
 enum AgentSessionMapping {

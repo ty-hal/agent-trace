@@ -19,7 +19,8 @@ enum ProviderRegistry {
         let secondaryHome = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex_secondary")
         var homes: [(id: String, home: URL?)] = [("codex", nil)]
-        if FileManager.default.fileExists(atPath: CodexAuth.authURL(in: secondaryHome).path) {
+        if secondaryHome.resolvingSymlinksInPath().path != CodexAuth.homeURL().resolvingSymlinksInPath().path,
+           FileManager.default.fileExists(atPath: CodexAuth.authURL(in: secondaryHome).path) {
             homes.append(("codex-secondary", secondaryHome))
         }
         let match = (UserDefaults.standard.string(forKey: "codexPrimaryEmailMatch") ?? defaultCodexPrimaryMatch)

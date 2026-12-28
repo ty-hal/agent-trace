@@ -28,6 +28,7 @@ final class ConfigFileWatcher: @unchecked Sendable {
             let relativePaths = [
                 ".claude",
                 ".codex",
+                ".codex_secondary",
                 ".gemini",
                 ".config/opencode"
             ]
