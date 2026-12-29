@@ -403,6 +403,10 @@ struct DefaultContinuationRunner: ContinuationRunner {
         case .t3Thread, .t3NewThread: break
         default: return
         }
+        try await prepareSecondaryRuntime()
+    }
+
+    func prepareSecondaryRuntime() async throws {
         guard let executable = t3Executable() else {
             throw ContinuationRunnerError.executableNotFound("t3")
         }
@@ -661,7 +665,7 @@ struct DefaultContinuationRunner: ContinuationRunner {
         return nil
     }
 
-    private static func runProcess(
+    static func runProcess(
         executablePath: String,
         arguments: [String],
         name: String,

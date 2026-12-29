@@ -74,17 +74,18 @@ enum CaptureSuite {
                 isSubagent: false
             ),
             AgentSession(
-                id: "completed-codex",
+                id: "failed-codex",
                 providerID: "codex",
                 model: "gpt-5.2",
                 projectID: "proj-code",
                 projectName: "code",
                 title: "Fix make install Across Repos",
-                state: .completed,
+                state: .failed,
                 startedAt: now.addingTimeInterval(-2 * 3600),
                 updatedAt: now.addingTimeInterval(-6 * 60),
-                openURL: URL(string: "https://app.t3.codes/threads/example/completed-codex"),
-                isSubagent: false
+                openURL: URL(string: "https://app.t3.codes/threads/example/failed-codex"),
+                isSubagent: false,
+                latestRunID: "fixture-run"
             ),
         ], lastUpdated: now)
 
