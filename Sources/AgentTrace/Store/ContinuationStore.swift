@@ -194,16 +194,30 @@ final class ContinuationStore {
         guard !next.contains(where: { $0.recoverySource?.run == source.run && $0.status != .cancelled }) else {
             throw ScheduleCLI.invalid("This run already has a recovery schedule.")
         }
-        for index in next.indices where next[index].providerID == source.provider && next[index].status == .pending
-            && (next[index].resolvedThreadID ?? ContinuationPolicy.threadIDFromTarget(next[index].target)) == source.thread {
-            next[index].isPaused = true
-        }
+        Self.pauseSourceItems(in: &next, provider: source.provider, thread: source.thread)
         next.append(item)
         try commit(next)
         items = next
         notifyChange()
         rescheduleTimer()
         Task { await evaluateDue() }
+    }
+
+    func pauseSourceItemsForHandoff(provider: String, thread: String) throws {
+        var next = items
+        Self.pauseSourceItems(in: &next, provider: provider, thread: thread)
+        guard next != items else { return }
+        try commit(next)
+        items = next
+        notifyChange()
+        rescheduleTimer()
+    }
+
+    private static func pauseSourceItems(in items: inout [ScheduledContinuation], provider: String, thread: String) {
+        for index in items.indices where items[index].providerID == provider && items[index].status == .pending
+            && (items[index].resolvedThreadID ?? ContinuationPolicy.threadIDFromTarget(items[index].target)) == thread {
+            items[index].isPaused = true
+        }
     }
 
     func saveScheduledMessages(_ entries: [ScheduledContinuation], editing id: UUID?) throws {
