@@ -9,6 +9,7 @@ enum ProviderRegistry {
         var providers: [any UsageProvider] = [ClaudeProvider()]
         providers.append(contentsOf: codexProviders())
         providers.append(OpenCodeProvider())
+        providers.append(VercelTokenPassProvider())
         providers.append(AntigravityProvider())
         return providers
     }()

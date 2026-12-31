@@ -137,6 +137,7 @@ private final class SessionRowView: NSView {
 
         if let continuationUI, onToggleContinuation != nil {
             let button = PointerButton()
+            button.title = ""
             button.isBordered = false
             let config = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
             let symbolName: String
@@ -146,7 +147,7 @@ private final class SessionRowView: NSView {
                 button.contentTintColor = .controlAccentColor
                 button.toolTip = "Scheduled to resume at reset — click to cancel"
             case .canSchedule:
-                symbolName = "clock.badge.plus"
+                symbolName = "calendar.badge.plus"
                 button.contentTintColor = .secondaryLabelColor
                 button.toolTip = "Schedule continuation when usage resets"
             }

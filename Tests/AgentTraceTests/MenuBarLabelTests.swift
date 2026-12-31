@@ -8,13 +8,13 @@ struct MenuBarLabelTests {
             fiveHour: UsageWindow(usedPercent: 23, resetsAt: nil),
             weekly: UsageWindow(usedPercent: 72, resetsAt: nil))
 
-        #expect(MenuBarLabel.percentText(usage: usage) == "23%")
+        #expect(MenuBarLabel.percentText(usage: usage) == "23")
     }
 
     @Test func testFallsBackToWeeklyWindowWhenFiveHourIsUnavailable() {
         let usage = ProviderUsage(fiveHour: nil, weekly: UsageWindow(usedPercent: 19, resetsAt: nil))
 
-        #expect(MenuBarLabel.percentText(usage: usage) == "19%")
+        #expect(MenuBarLabel.percentText(usage: usage) == "19")
     }
 
     @Test func testFallsBackToMonthlyWindowWhenShorterWindowsAreUnavailable() {
@@ -23,7 +23,7 @@ struct MenuBarLabelTests {
             weekly: nil,
             monthly: UsageWindow(usedPercent: 44, resetsAt: nil))
 
-        #expect(MenuBarLabel.percentText(usage: usage) == "44%")
+        #expect(MenuBarLabel.percentText(usage: usage) == "44")
     }
 
     @Test func testShowsDashWhenNoWindowIsAvailable() {

@@ -76,6 +76,19 @@ final class ProviderCardView: NSView {
             planLabel.setContentHuggingPriority(.required, for: .horizontal)
             headerViews.append(planLabel)
         }
+        if sections.contains(where: { $0.state.displayedUsage != nil }) {
+            let hasPending = sections.contains { !$0.pending.isEmpty }
+            let scheduleTip = hasPending ? "Add scheduled message…" : "Schedule message…"
+            let scheduleButton = PointerButton(title: "", target: self, action: #selector(handleScheduleResume(_:)))
+            scheduleButton.isBordered = false
+            scheduleButton.image = NSImage(systemSymbolName: "calendar.badge.plus", accessibilityDescription: scheduleTip)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 12, weight: .medium))
+            scheduleButton.contentTintColor = .secondaryLabelColor
+            scheduleButton.toolTip = scheduleTip
+            scheduleButton.setAccessibilityLabel(scheduleTip)
+            scheduleButton.setContentHuggingPriority(.required, for: .horizontal)
+            headerViews.append(scheduleButton)
+        }
 
         let header = NSStackView(views: headerViews)
         header.orientation = .horizontal
@@ -119,19 +132,6 @@ final class ProviderCardView: NSView {
             for item in section.pending {
                 content.addArrangedSubview(makeScheduledRow(item))
             }
-        }
-        if sections.contains(where: { $0.state.displayedUsage != nil }) {
-            let hasPending = sections.contains { !$0.pending.isEmpty }
-            let button = PointerButton(
-                title: hasPending ? "Add scheduled message…" : "Schedule message…",
-                target: self, action: #selector(handleScheduleResume(_:)))
-            button.bezelStyle = .rounded
-            button.controlSize = .small
-            button.font = .systemFont(ofSize: 11, weight: .medium)
-            button.image = NSImage(systemSymbolName: "clock.badge.plus", accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .medium))
-            button.imagePosition = .imageLeading
-            content.addArrangedSubview(button)
         }
         for row in content.arrangedSubviews {
             row.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
@@ -319,24 +319,45 @@ final class ProviderCardView: NSView {
 
         case let .loaded(usage), let .stale(usage, _, _):
             let showResetCountdown = showResetCountdown && state == .loaded(usage)
-            var bars: [NSView] = [
-                UsageBarView(compact: compact, title: usage.windowLabelPrefix + "5-hour", window: usage.fiveHour, showResetCountdown: showResetCountdown),
-                UsageBarView(compact: compact, title: usage.windowLabelPrefix + "Weekly", window: usage.weekly, showResetCountdown: showResetCountdown, resetStyle: .weekday),
+            var barViews: [UsageBarView] = [
+                UsageBarView(compact: true, grid: true, title: usage.windowLabelPrefix + "5-hour", window: usage.fiveHour, showResetCountdown: showResetCountdown),
             ]
+            if let weekly = usage.weekly {
+                barViews.append(UsageBarView(compact: true, grid: true, title: usage.windowLabelPrefix + "Weekly", window: weekly, showResetCountdown: showResetCountdown, resetStyle: .weekday))
+            }
             for scoped in usage.modelFiveHour {
-                bars.append(UsageBarView(compact: compact, title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown))
+                barViews.append(UsageBarView(compact: true, grid: true, title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown))
             }
             for scoped in usage.modelWeekly {
-                bars.append(UsageBarView(compact: compact, title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown, resetStyle: .weekday))
+                barViews.append(UsageBarView(compact: true, grid: true, title: scoped.title, window: scoped.window, showResetCountdown: showResetCountdown, resetStyle: .weekday))
             }
             if let monthly = usage.monthly {
-                bars.append(UsageBarView(compact: compact, title: "Monthly", window: monthly, showResetCountdown: showResetCountdown, resetStyle: .date))
+                barViews.append(UsageBarView(compact: true, grid: true, title: "Monthly", window: monthly, showResetCountdown: showResetCountdown, resetStyle: .date))
             }
-            if let resetCredits = usage.resetCredits {
+
+            var bars: [NSView] = []
+            var idx = 0
+            while idx < barViews.count {
+                if idx + 1 < barViews.count {
+                    let pair = NSStackView(views: [barViews[idx], barViews[idx + 1]])
+                    pair.orientation = .horizontal
+                    pair.distribution = .fillEqually
+                    pair.alignment = .top
+                    pair.spacing = 10
+                    pair.translatesAutoresizingMaskIntoConstraints = false
+                    bars.append(pair)
+                    idx += 2
+                } else {
+                    bars.append(barViews[idx])
+                    idx += 1
+                }
+            }
+
+            if let resetCredits = usage.resetCredits, resetCredits.availableCount > 0 {
                 let count = resetCredits.availableCount
                 let noun = count == 1 ? "reset" : "resets"
                 var summary = "\(count) \(noun) available"
-                if count > 0, !resetCredits.expirations.isEmpty {
+                if !resetCredits.expirations.isEmpty {
                     let dates = resetCredits.expirations.map { expiration in
                         expiration?.formatted(date: .abbreviated, time: .shortened) ?? "no expiry"
                     }
