@@ -13,6 +13,7 @@ let package = Package(
                 .copy("Resources/claude.pdf"),
                 .copy("Resources/codex.pdf"),
                 .copy("Resources/opencode.pdf"),
+                .copy("Resources/vercel.pdf"),
             ],
             swiftSettings: [
                 .swiftLanguageMode(.v5),

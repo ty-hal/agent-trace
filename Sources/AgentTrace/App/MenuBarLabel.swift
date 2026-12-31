@@ -26,7 +26,7 @@ enum MenuBarLabel {
         guard let window = usage.fiveHour ?? usage.weekly ?? usage.monthly else {
             return "–"
         }
-        return "\(Int(window.usedPercent.rounded()))%"
+        return "\(Int(window.usedPercent.rounded()))"
     }
 
     @MainActor private static var lastRendered: (tokens: [Token], fontSize: CGFloat, image: NSImage)?
@@ -57,12 +57,12 @@ enum MenuBarLabel {
             laidOut.append((.image(fallback), 0))
         }
         for (index, token) in tokens.enumerated() {
-            let leadingGap: CGFloat = index == 0 ? 0 : 8
+            let leadingGap: CGFloat = index == 0 ? 0 : 6
             if !token.logoResource.isEmpty {
-                let icon = Logo.nsImage(token.logoResource, pointSize: 16)
+                let icon = Logo.nsImage(token.logoResource, pointSize: 12)
                 laidOut.append((.image(icon), leadingGap))
                 if !token.text.isEmpty {
-                    laidOut.append((.text(NSAttributedString(string: token.text, attributes: attributes)), 3))
+                    laidOut.append((.text(NSAttributedString(string: token.text, attributes: attributes)), 2))
                 }
             } else if !token.text.isEmpty {
                 laidOut.append((.text(NSAttributedString(string: token.text, attributes: attributes)), leadingGap))
