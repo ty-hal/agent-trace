@@ -310,6 +310,30 @@ struct ContinuationTests {
         #expect(throws: (any Error).self) { try store.saveScheduledMessages([edit], editing: first.id) }
     }
 
+    @Test func secondaryCodexAcceptsUnrelatedT3Providers() throws {
+        let directory = tempStorageURL().deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let settingsURL = directory.appendingPathComponent("settings.json")
+
+        func routes(instances: [String: Any]) throws -> [String] {
+            let data = try JSONSerialization.data(withJSONObject: ["providerInstances": instances])
+            try data.write(to: settingsURL)
+            return CodexAccountSelection.t3Instances(for: "codex-secondary", settingsURL: settingsURL)
+        }
+
+        let standard = ["driver": "codex", "config": ["homePath": "~/.codex_secondary"]] as [String: Any]
+        let other = ["driver": "opencode"]
+        #expect(try routes(instances: ["codex": standard, "opencode": other]) == ["codex"])
+        #expect(try routes(instances: ["codex": standard, "other-codex": standard]).isEmpty)
+
+        let custom = [
+            "driver": "codex",
+            "config": ["homePath": "~/.codex_secondary", "binaryPath": "/custom/codex"]
+        ] as [String: Any]
+        #expect(try routes(instances: ["codex": custom, "opencode": other]).isEmpty)
+    }
+
     @Test
     func codexThreadStartSelectsAccountWithoutExplicitModel() async throws {
         let directory = tempStorageURL().deletingLastPathComponent()

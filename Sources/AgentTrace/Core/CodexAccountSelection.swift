@@ -201,18 +201,27 @@ enum CodexAccountSelection {
         return identity.email?.lowercased() ?? identity.accountID
     }
 
-    static func t3Instances(for providerID: String, settingsInstances: [String: Any]? = nil) -> [String] {
+    static func t3Instances(
+        for providerID: String,
+        settingsInstances: [String: Any]? = nil,
+        settingsURL: URL? = nil
+    ) -> [String] {
         guard let home = home(for: providerID) else { return [] }
         let isSecondary = providerID == secondaryID
         let userData = isSecondary ? secondaryT3Home.appendingPathComponent("userdata") : t3UserData
-        let settingsPath = userData.appendingPathComponent("settings.json").path
+        let settingsPath = (settingsURL ?? userData.appendingPathComponent("settings.json")).path
         let instances = settingsInstances ?? readInstances(at: settingsPath)
         if isSecondary && settingsInstances == nil {
             // Project overrides and custom launchers can change which credentials the runtime uses.
             guard let data = FileManager.default.contents(atPath: settingsPath),
                   let settings = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
                   (settings["projectSettingsOverrides"] as? [String: Any] ?? [:]).isEmpty,
-                  let instances, instances.count == 1, let instance = instances[primaryID] as? [String: Any],
+                  let instances else { return [] }
+            let codexInstances = instances.filter { _, value in
+                (value as? [String: Any])?["driver"] as? String == "codex"
+            }
+            guard codexInstances.count == 1,
+                  let instance = codexInstances[primaryID] as? [String: Any],
                   let config = instance["config"] as? [String: Any],
                   ["shadowHomePath", "launchArgs", "binaryPath"].allSatisfy({
                       (config[$0] as? String)?.nonBlank == nil
